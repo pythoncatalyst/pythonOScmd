@@ -1,8 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env python4
 # -*- coding: utf-8 -*-
 """pythonOScmd - Unified Terminal Operating System."""
 
-__version__ = "26"
+__version__ = "26.3 video"
 __all__ = ["PythonOSCore", "setup_logger", "initialize_core", "run_pytextos", "run_classic_command_center", "extract_embedded_files"]
 
 ################################################################################
@@ -11,7 +11,7 @@ __all__ = ["PythonOSCore", "setup_logger", "initialize_core", "run_pytextos", "r
 # Author: Ahmed Sayyed
 # Incantation: "By the power of Python, I summon forth the Terminal OS! Let it be a realm of endless possibilities, where code and creativity intertwine. May it run with the speed of light and the wisdom of ages. So mote it be!"
 # Incantation: "Dragonclaw Suche Orangatang DiluteChimp Crypto Washington Adam Religion Precession Python Terminal OS.
-# Version: pythonOScmd (Version 26)
+# Version: pythonOScmd (Version 26.3)
 # Description: Terminal OS with monitoring, security tools, media capabilities, Communitatio Pen and Defence tools.
 # What if the OS can be like a game and a learning experience Like a terminal-based T.V. with all the features you could want?
 # TABLE OF CONTENTS:
@@ -113,6 +113,7 @@ import tempfile
 import importlib
 import importlib.util
 import copy
+import functools
 from enum import Enum
 from pathlib import Path
 from collections import deque
@@ -1231,14 +1232,13 @@ class PythonOSApp:
                 log_error(f"Extraction failed: {e}", component="PythonOSApp", exception=e)
                 return 2
 
-        # if not explicitly extracting and sentinel is absent, perform async extraction
-        sentinel = os.path.join(SCRIPT_DIR, ".embedded_extracted")
-        if not os.path.exists(sentinel):
-            try:
-                threading.Thread(target=extract_embedded_files, daemon=True).start()
-                log_info("Scheduled background extraction", component="PythonOSApp")
-            except Exception as e:
-                log_warning(f"Could not start async extraction: {e}", component="PythonOSApp")
+        # Verify the embedded modules in the background on every start.  Only
+        # missing or changed files are written, so this repairs a deleted module
+        # and updates old ones after an upgrade.
+        try:
+            threading.Thread(target=extract_embedded_files, daemon=True).start()
+        except Exception as e:
+            log_warning(f"Could not start async extraction: {e}", component="PythonOSApp")
 
         # Apply display-mode override if requested
         if args.display_mode:
@@ -9087,16 +9087,27 @@ Models: Cube | Pyramid | Sphere
 Status: READY"""
 
     def _cmd_metrics(self, args: str) -> str:
-        """Display metrics."""
-        return """System Metrics:
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-CPU Usage:         ████████░░ 45.2%
-Memory Usage:      ██████░░░░ 62.1%
-Disk Usage:        ███░░░░░░░ 38.5%
-Network I/O:       ██░░░░░░░░ 23.7 Mbps
-Cache Hit Ratio:   ████████░░ 92.3%
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-Health Score:      94.2/100 🟢 EXCELLENT"""
+        """Display real system metrics."""
+        try:
+            import os, psutil
+            def _bar(p):
+                p = max(0.0, min(100.0, float(p)))
+                n = int(round(p / 10))
+                return "█" * n + "░" * (10 - n)
+            cpu = psutil.cpu_percent(interval=0.2)
+            mem = psutil.virtual_memory().percent
+            disk = psutil.disk_usage(os.path.abspath(os.sep)).percent
+            health = max(0.0, 100.0 - (cpu * 0.5 + mem * 0.4 + disk * 0.1))
+            grade = "🟢 EXCELLENT" if health >= 80 else "🟡 FAIR" if health >= 50 else "🔴 CRITICAL"
+            return chr(10).join([
+                "System Metrics (live):",
+                "CPU Usage:         %s %.1f%%" % (_bar(cpu), cpu),
+                "Memory Usage:      %s %.1f%%" % (_bar(mem), mem),
+                "Disk Usage:        %s %.1f%%" % (_bar(disk), disk),
+                "Health Score:      %.1f/100 %s" % (health, grade),
+            ])
+        except Exception as exc:
+            return "System Metrics: N/A (%s)" % exc
 
 if TEXTUAL_AVAILABLE:
     class CommandInput(Static):
@@ -9459,6 +9470,9 @@ if __name__ == "__main__":
         sys.exit(1)
 '''
 
+import builtins as _builtins_mod
+__builtins_print = _builtins_mod.print
+
 def extract_embedded_files():
     """Extract/repair PythonOS embedded modules.
 
@@ -9468,6 +9482,14 @@ def extract_embedded_files():
     with a different version, it is restored from the embedded copy.
     """
     sentinel = os.path.join(SCRIPT_DIR, ".embedded_extracted")
+
+    # At startup this runs in the background, where printing would land in the
+    # middle of whatever is on screen.  Only report when the user asked for it.
+    foreground = threading.current_thread() is threading.main_thread()
+
+    def print(*args, **kwargs):
+        if foreground:
+            __builtins_print(*args, **kwargs)
 
     try:
         # Files that go to SCRIPT_DIR (same directory as pythonOScmd.py)
@@ -9532,7 +9554,10 @@ def extract_embedded_files():
                 except Exception:
                     pass
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, 'w', encoding='utf-8') as f:
+            # newline='' keeps the bytes identical to `encoded`.  Without it Windows
+            # writes CRLF, the comparison above never matches, and every file is
+            # rewritten on every start.
+            with open(path, 'w', encoding='utf-8', newline='') as f:
                 f.write(data)
             return True
 
@@ -9595,11 +9620,22 @@ def extract_embedded_files():
         else:
             print(f"\n📦 All embedded modules verified and present\n")
 
+        # The index only changes when the program or its modules do.
+        index_file = os.path.join(data_dir, "module_index.json")
+        try:
+            index_current = os.path.getmtime(index_file) >= os.path.getmtime(os.path.abspath(__file__))
+        except OSError:
+            index_current = False
+        if extracted_count == 0 and index_current:
+            return
+
         # Generate Module Index for AI & Developers
         print("📑 Generating Module Index for AI Navigation...")
         try:
             # Import and run the index generator
             sys.path.insert(0, os.path.join(SCRIPT_DIR, "pythonOS_data"))
+            import module_index_generator
+            module_index_generator.print = print   # quiet in the background as well
             from module_index_generator import ModuleIndexGenerator
 
             generator = ModuleIndexGenerator(FEATURES_REGISTRY)
@@ -9617,42 +9653,443 @@ def extract_embedded_files():
 # ================================================================================
 
 # ================================================================================
-# OFFLINE STARTUP SUPPORT (added so pythonOS boots cleanly with no internet)
+# CONNECTIVITY & OFFLINE SUPPORT
 # ================================================================================
+# The program always loads, with or without internet.  Everything that needs the
+# internet asks _internet_available() first (directly, or through the guard
+# installed by _install_network_guard) and shows N/A when there is none.
+# Connections to this computer and the local network are never blocked.
 OFFLINE_MODE = False
-_conn_state = {"t": 0.0, "ok": True}
+NA = "N/A"
+OFFLINE_MESSAGE = "N/A (no internet connection)"
+_conn_state = {"t": 0.0, "ok": True, "known": False}
+_conn_lock = threading.Lock()
+_CONN_RECHECK_ONLINE = 60    # seconds an "online" answer is trusted
+_CONN_RECHECK_OFFLINE = 15   # seconds an "offline" answer is trusted
 
-def _check_internet_connectivity(timeout=1.5):
-    """Fast, dependency-free connectivity probe. Tries a raw TCP connect to a
-    couple of well-known DNS resolvers on port 53 so it doesn't itself depend
-    on DNS resolution working. Returns True/False, never raises."""
+def _configured_proxy():
+    """Return (host, port) of the system web proxy, or None."""
+    try:
+        from urllib.request import getproxies
+        from urllib.parse import urlsplit
+        proxies = getproxies()
+        for scheme in ("https", "http"):
+            url = proxies.get(scheme)
+            if url:
+                parts = urlsplit(url if "://" in url else "http://" + url)
+                if parts.hostname:
+                    return parts.hostname, parts.port or 80
+    except Exception:
+        pass
+    return None
+
+def _check_internet_connectivity(timeout=2.0):
+    """Return True/False without raising.
+
+    Several well-known addresses are tried at the same time and the first
+    answer wins, so a network that blocks one port no longer costs seconds.
+    """
     import socket as _socket
-    for host, port in (("1.1.1.1", 53), ("8.8.8.8", 53)):
-        try:
-            with _socket.create_connection((host, port), timeout=timeout):
-                return True
-        except OSError:
-            continue
-    return False
+    proxy = _configured_proxy()
+    targets = [proxy] if proxy else [
+        ("1.1.1.1", 443), ("8.8.8.8", 443), ("1.1.1.1", 53), ("8.8.8.8", 53),
+        ("www.google.com", 443), ("example.com", 80),
+    ]
+    finished = threading.Event()
+    result = {"ok": False, "left": len(targets)}
+    lock = threading.Lock()
 
-def _internet_available(cache_seconds=300):
-    """Cached connectivity check so background loops don't hammer the network
-    (or spam retries) every few seconds while offline."""
+    def _probe(target):
+        ok = False
+        try:
+            with _socket.create_connection(target, timeout=timeout):
+                ok = True
+        except Exception:
+            pass
+        with lock:
+            result["left"] -= 1
+            result["ok"] = result["ok"] or ok
+            if ok or result["left"] == 0:
+                finished.set()
+
+    for target in targets:
+        threading.Thread(target=_probe, args=(target,), daemon=True).start()
+    finished.wait(timeout + 0.25)
+    return result["ok"]
+
+def _refresh_connectivity():
+    global OFFLINE_MODE
+    with _conn_lock:
+        # Another thread may have answered while this one waited for the lock.
+        if _conn_state["known"] and time.time() - _conn_state["t"] < 2:
+            return _conn_state["ok"]
+        ok = _check_internet_connectivity()
+        _conn_state.update(t=time.time(), ok=ok, known=True)
+        OFFLINE_MODE = not ok
+        return ok
+
+def _internet_available(cache_seconds=None, force=False):
+    """Cached connectivity check, cheap enough to call before every request."""
+    age = time.time() - _conn_state["t"]
+    if _conn_state["known"] and not force:
+        limit = cache_seconds or (_CONN_RECHECK_ONLINE if _conn_state["ok"] else _CONN_RECHECK_OFFLINE)
+        if age < limit:
+            return _conn_state["ok"]
+        if _conn_state["ok"]:
+            # Probably still online: answer now and re-check in the background.
+            _background_refresh("connectivity", _refresh_connectivity, min_interval=5)
+            return True
+    return _refresh_connectivity()
+
+def _known_offline():
+    """True only if a finished check said offline.  Never waits."""
+    return _conn_state["known"] and not _conn_state["ok"]
+
+# --- Background refreshes: one at a time per name, never more often than asked ---
+_refresh_state = {}
+_refresh_lock = threading.Lock()
+
+def _background_refresh(name, func, min_interval=15):
+    """Run func in a daemon thread unless it is running or ran very recently."""
     now = time.time()
-    if now - _conn_state["t"] > cache_seconds:
-        _conn_state["ok"] = _check_internet_connectivity()
-        _conn_state["t"] = now
-    return _conn_state["ok"]
+    with _refresh_lock:
+        state = _refresh_state.setdefault(name, {"start": 0.0, "done": threading.Event(), "busy": False})
+        if state["busy"] or now - state["start"] < min_interval:
+            return state["done"]
+        state["busy"], state["start"], state["done"] = True, now, threading.Event()
+
+    def _run():
+        try:
+            func()
+        except Exception:
+            pass
+        finally:
+            with _refresh_lock:
+                state["busy"] = False
+            state["done"].set()
+
+    threading.Thread(target=_run, daemon=True, name=f"refresh-{name}").start()
+    return state["done"]
+
+def _host_is_local(host):
+    """True for this computer and the local network, which work without internet."""
+    import ipaddress
+    host = (host or "").strip("[]").rstrip(".").lower()
+    if not host or host == "localhost":
+        return True
+    try:
+        ip = ipaddress.ip_address(host.split("%")[0])
+        return ip.is_private or ip.is_loopback or ip.is_link_local
+    except ValueError:
+        return "." not in host or host.endswith((".local", ".lan", ".home", ".internal", ".home.arpa", ".localhost"))
+
+def _resolve_host(host):
+    """socket.gethostbyname that answers at once when there is no internet."""
+    import socket as _socket
+    if not _host_is_local(host) and not _internet_available():
+        raise _socket.gaierror(OFFLINE_MESSAGE)
+    return _socket.gethostbyname(host)
+
+_lan_ip_cache = {"t": 0.0, "ip": NA}
+
+def _local_ip():
+    """LAN address of this computer.  Sends nothing and never waits for DNS."""
+    import socket as _socket
+    if time.time() - _lan_ip_cache["t"] > 30:
+        ip = "127.0.0.1"
+        try:
+            with _socket.socket(_socket.AF_INET, _socket.SOCK_DGRAM) as s:
+                s.connect(("192.0.2.1", 9))   # UDP connect only picks a route
+                ip = s.getsockname()[0]
+        except OSError:
+            pass
+        _lan_ip_cache.update(t=time.time(), ip=ip)
+    return _lan_ip_cache["ip"]
+
+def _install_network_guard():
+    """Make every internet request fail at once, with an N/A message, when offline.
+
+    Covers requests and urllib for the whole program, including plugins and the
+    embedded modules, so each feature reports N/A instead of hanging.
+    """
+    import urllib.request as _urlreq
+    from urllib.error import URLError
+    from urllib.parse import urlsplit
+
+    if getattr(_urlreq, "_pythonos_guard", False):
+        return
+    _urlreq._pythonos_guard = True
+
+    class OfflineURLError(URLError):
+        def __str__(self):
+            return OFFLINE_MESSAGE
+
+    real_urlopen = _urlreq.urlopen
+
+    def urlopen(url, *args, **kwargs):
+        target = url if isinstance(url, str) else getattr(url, "full_url", "")
+        parts = urlsplit(target)
+        remote = parts.scheme in ("http", "https", "ftp") and not _host_is_local(parts.hostname)
+        if remote and not _internet_available():
+            raise OfflineURLError(OFFLINE_MESSAGE)
+        return real_urlopen(url, *args, **kwargs)
+
+    _urlreq.urlopen = urlopen
+
+    if not (REQUESTS_AVAILABLE and requests is not None):
+        return
+
+    class OfflineError(requests.exceptions.ConnectionError):
+        def __str__(self):
+            return OFFLINE_MESSAGE
+
+    real_request = requests.sessions.Session.request
+
+    @functools.wraps(real_request)
+    def request(self, method, url, *args, **kwargs):
+        try:
+            remote = not _host_is_local(urlsplit(str(url)).hostname)
+        except ValueError:
+            remote = False
+        if remote and not _internet_available():
+            raise OfflineError(OFFLINE_MESSAGE)
+        if len(args) < 7 and kwargs.get("timeout") is None:
+            kwargs["timeout"] = 15   # never hang forever
+        try:
+            return real_request(self, method, url, *args, **kwargs)
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as exc:
+            # The connection may have dropped since the last check.
+            if remote and not isinstance(exc, OfflineError) and not _internet_available(force=True):
+                raise OfflineError(OFFLINE_MESSAGE) from exc
+            raise
+
+    requests.sessions.Session.request = request
+
+# --- Fast screen handling -------------------------------------------------------
+_vt_state = {"checked": False, "ok": True}
+
+def _enable_windows_vt():
+    """Turn on ANSI handling in the Windows console.  Child programs can turn it
+    off, so it is applied again before each clear; the call takes microseconds."""
+    if os.name != 'nt':
+        return True
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.windll.kernel32
+        k32.GetStdHandle.restype = wintypes.HANDLE
+        k32.GetConsoleMode.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        k32.SetConsoleMode.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        handle = k32.GetStdHandle(wintypes.DWORD(-11 & 0xFFFFFFFF))
+        mode = wintypes.DWORD()
+        if not k32.GetConsoleMode(handle, ctypes.byref(mode)):
+            return False
+        return bool(mode.value & 4) or bool(k32.SetConsoleMode(handle, mode.value | 4))
+    except Exception:
+        return False
+
+def _clear_screen():
+    """Clear the terminal without starting a cls/clear process each time."""
+    out = sys.stdout
+    try:
+        if not out.isatty():
+            return
+        if SUPPORTS_ANSI and not SAFE_MODE_ENABLED and _enable_windows_vt():
+            seq = "\033[H\033[2J\033[3J"
+            if isinstance(out, VisualFXFilter):
+                out.write_raw(seq)
+            else:
+                out.write(seq)
+                out.flush()
+            return
+    except Exception:
+        pass
+    os.system('cls' if os.name == 'nt' else 'clear')
+
+def _text_width(text):
+    """Terminal columns used by text, counting emoji as two."""
+    import unicodedata
+    width = 0
+    for ch in text:
+        if ch == "\ufe0f":
+            width += 1
+        elif unicodedata.combining(ch) or ch == "\u200d":
+            continue
+        else:
+            width += 2 if unicodedata.east_asian_width(ch) in "WF" else 1
+    return width
+
+def _fit_width(text, width):
+    """Cut text so that it uses at most width columns."""
+    if _text_width(text) <= width:
+        return text
+    while text and _text_width(text) > width - 1:
+        text = text[:-1]
+    return text.rstrip(" |") + "…"
+
+
+# --- Real readings for the dashboards (no invented numbers) ---
+_io_samples = {}
+
+def _rate_sample(key, value):
+    now = time.time()
+    prev = _io_samples.get(key)
+    _io_samples[key] = (now, value)
+    if not prev:
+        return 0.0
+    dt = now - prev[0]
+    return max(0.0, (value - prev[1]) / dt) if dt > 0 else 0.0
+
+def _net_rates():
+    """Real (download, upload) in KB/s, or (None, None) without psutil."""
+    if not (PSUTIL_AVAILABLE and psutil):
+        return None, None
+    try:
+        io = psutil.net_io_counters()
+        return _rate_sample("net_down", io.bytes_recv) / 1024.0, _rate_sample("net_up", io.bytes_sent) / 1024.0
+    except Exception:
+        return None, None
+
+def _primary_interface():
+    if not (PSUTIL_AVAILABLE and psutil):
+        return None
+    try:
+        stats = psutil.net_if_stats()
+        up = [n for n, st in stats.items() if st.isup and not n.startswith("lo")]
+        return up[0] if up else next(iter(stats), None)
+    except Exception:
+        return None
+
+def _disk_rates():
+    """Real disk IO dict (per second) or None."""
+    if not (PSUTIL_AVAILABLE and psutil):
+        return None
+    try:
+        io = psutil.disk_io_counters()
+        if not io:
+            return None
+        return {
+            "read_ops": _rate_sample("d_rc", io.read_count),
+            "write_ops": _rate_sample("d_wc", io.write_count),
+            "read_mb": _rate_sample("d_rb", io.read_bytes) / 1048576.0,
+            "write_mb": _rate_sample("d_wb", io.write_bytes) / 1048576.0,
+        }
+    except Exception:
+        return None
+
+def _measure_latency(targets=None, timeout=1.5):
+    """Real TCP-connect latency (ms) per (label, host, port); None when unreachable/offline."""
+    import socket as _socket
+    if targets is None:
+        targets = [("Cloudflare", "1.1.1.1", 443), ("Google", "8.8.8.8", 443), ("localhost", "127.0.0.1", 0)]
+    out = []
+    for label, host, port in targets:
+        if port == 0:
+            t = time.perf_counter()
+            try:
+                sk = _socket.socket(); sk.settimeout(timeout); sk.connect_ex((host, 9)); sk.close()
+                out.append((label, (time.perf_counter() - t) * 1000.0))
+            except Exception:
+                out.append((label, None))
+            continue
+        if not _internet_available():
+            out.append((label, None)); continue
+        t = time.perf_counter()
+        try:
+            with _socket.create_connection((host, port), timeout):
+                out.append((label, (time.perf_counter() - t) * 1000.0))
+        except Exception:
+            out.append((label, None))
+    return out
+
+_scan_cache = {}
+
+def _cached_scan(name, fn, ttl=15):
+    """Run fn in the background; return the last result (None until the first finishes)."""
+    ent = _scan_cache.get(name)
+    if ent is None or time.time() - ent[0] > ttl:
+        if ent is None:
+            _scan_cache[name] = (time.time(), None)
+        def _do(_fn=fn, _name=name):
+            try:
+                res = _fn()
+            except Exception:
+                res = None
+            _scan_cache[_name] = (time.time(), res)
+        _background_refresh("scan_" + name, _do, min_interval=ttl)
+    return _scan_cache.get(name, (0, None))[1]
+
+def _scan_wifi():
+    """Best-effort real Wi-Fi scan: list of dicts, [] if none, None if no tool."""
+    import subprocess, shutil as _sh
+    try:
+        if os.name == "nt":
+            out = subprocess.run(["netsh", "wlan", "show", "networks", "mode=bssid"],
+                                 capture_output=True, text=True, timeout=8).stdout
+            nets, cur = [], {}
+            for line in out.splitlines():
+                line = line.strip(); low = line.lower()
+                if low.startswith("ssid ") and ":" in line:
+                    if cur: nets.append(cur)
+                    cur = {"ssid": line.split(":", 1)[1].strip() or "(hidden)"}
+                elif low.startswith("authentication") and ":" in line:
+                    cur["security"] = line.split(":", 1)[1].strip()
+                elif low.startswith("signal") and ":" in line:
+                    cur["signal"] = line.split(":", 1)[1].strip()
+            if cur: nets.append(cur)
+            return nets
+        if _sh.which("nmcli"):
+            out = subprocess.run(["nmcli", "-t", "-f", "SSID,SIGNAL,SECURITY", "dev", "wifi"],
+                                 capture_output=True, text=True, timeout=8).stdout
+            nets = []
+            for line in out.splitlines():
+                p = line.split(":")
+                if p and p[0]:
+                    nets.append({"ssid": p[0], "signal": (p[1] + "%") if len(p) > 1 and p[1] else "N/A",
+                                 "security": p[2] if len(p) > 2 and p[2] else "Open"})
+            return nets
+        if sys.platform == "darwin":
+            air = "/System/Library/PrivateFrameworks/Apple80211.framework/Versions/Current/Resources/airport"
+            if os.path.exists(air):
+                out = subprocess.run([air, "-s"], capture_output=True, text=True, timeout=8).stdout
+                nets = []
+                for line in out.splitlines()[1:]:
+                    c = line.split()
+                    if len(c) >= 3:
+                        nets.append({"ssid": c[0], "signal": c[2] + " dBm", "security": c[-1]})
+                return nets
+    except Exception:
+        return None
+    return None
+
+def _scan_bluetooth():
+    """Best-effort real Bluetooth device list: [] if none, None if unsupported."""
+    import subprocess, shutil as _sh
+    try:
+        if _sh.which("bluetoothctl"):
+            out = subprocess.run(["bluetoothctl", "devices"], capture_output=True, text=True, timeout=6).stdout
+            return [{"name": " ".join(l.split()[2:]), "mac": l.split()[1]}
+                    for l in out.splitlines() if l.startswith("Device ")]
+        if sys.platform == "darwin" and _sh.which("system_profiler"):
+            out = subprocess.run(["system_profiler", "SPBluetoothDataType"],
+                                 capture_output=True, text=True, timeout=10).stdout
+            return [{"name": l.strip().rstrip(":"), "mac": ""} for l in out.splitlines()
+                    if l.strip().endswith(":") and "Bluetooth" not in l][:12]
+        if os.name == "nt":
+            ps = ("Get-PnpDevice -Class Bluetooth -PresentOnly | "
+                  "Where-Object {$_.FriendlyName} | Select-Object -ExpandProperty FriendlyName")
+            out = subprocess.run(["powershell", "-NoProfile", "-Command", ps],
+                                 capture_output=True, text=True, timeout=10).stdout
+            return [{"name": l.strip(), "mac": ""} for l in out.splitlines() if l.strip()]
+    except Exception:
+        return None
+    return None
+
 
 
 def boot_loader():
     """Boot loader with enhanced display mode detection and installation logic."""
     global DISPLAY_MODE, DISPLAY_INITIALIZED, OFFLINE_MODE
-
-    OFFLINE_MODE = not _check_internet_connectivity()
-    if OFFLINE_MODE:
-        print("\033[93m[!] \U0001F4E1 No internet connection detected - starting in OFFLINE MODE.\033[0m")
-        print("\033[93m[!] Skipping automatic package installs; missing libraries will be mocked.\033[0m\n")
 
     try:
         # Fix for UnicodeEncodeError: Force UTF-8 encoding for stdout if possible
@@ -9690,13 +10127,21 @@ def boot_loader():
                 'Pillow': 'PIL',
                 'gputil': 'GPUtil'
             }.get(lib, lib)
-            __import__(import_name)
-        except ImportError:
-            missing.add(lib)
-            if lib in display_libraries:
-                missing_display.add(lib)
+            # Looking the module up is enough; importing it here would load
+            # pygame, textual and others on every start.
+            if import_name not in sys.modules and importlib.util.find_spec(import_name) is None:
+                missing.add(lib)
+                if lib in display_libraries:
+                    missing_display.add(lib)
         except Exception as e:
             log_warning(f"Unexpected error checking for {lib}: {e}", component="boot_loader")
+
+    # The connection only matters here if something has to be downloaded.
+    if missing:
+        OFFLINE_MODE = not _internet_available()
+        if OFFLINE_MODE:
+            print("\033[93m[!] \U0001F4E1 No internet connection detected - starting in OFFLINE MODE.\033[0m")
+            print("\033[93m[!] Skipping automatic package installs; missing libraries will be mocked.\033[0m\n")
 
     # 3. Check if display libraries are missing
     if missing_display:
@@ -9822,7 +10267,7 @@ import getpass
 try:
     import psutil
     PSUTIL_AVAILABLE = True
-except ModuleNotFoundError:
+except Exception:  # missing or broken: carry on without it
     PSUTIL_AVAILABLE = False
     print("[*] WARNING: Psutil not available - process monitoring will be limited")
     print(f"    Install: {sys.executable} -m pip install psutil")
@@ -9846,7 +10291,7 @@ import statistics
 try:
     import numpy as np
     NUMPY_AVAILABLE = True
-except ModuleNotFoundError:
+except Exception:  # missing or broken: carry on without it
     NUMPY_AVAILABLE = False
     print("[*] WARNING: NumPy not available - numeric operations will be limited")
     print(f"    Install: {sys.executable} -m pip install numpy")
@@ -9856,7 +10301,7 @@ except ModuleNotFoundError:
 try:
     import requests
     REQUESTS_AVAILABLE = True
-except ModuleNotFoundError:
+except Exception:  # missing or broken: carry on without it
     REQUESTS_AVAILABLE = False
     print("[*] WARNING: Requests not available - network features will be limited")
     print(f"    Install: {sys.executable} -m pip install requests")
@@ -9866,7 +10311,7 @@ except ModuleNotFoundError:
 try:
     from bs4 import BeautifulSoup
     BEAUTIFULSOUP_AVAILABLE = True
-except ModuleNotFoundError:
+except Exception:  # missing or broken: carry on without it
     BEAUTIFULSOUP_AVAILABLE = False
     print("[*] WARNING: BeautifulSoup not available - web scraping disabled")
     print(f"    Install: {sys.executable} -m pip install beautifulsoup4")
@@ -9876,7 +10321,7 @@ except ModuleNotFoundError:
 try:
     from PIL import Image
     PILLOW_AVAILABLE = True
-except ModuleNotFoundError:
+except Exception:  # missing or broken: carry on without it
     PILLOW_AVAILABLE = False
     print("[*] WARNING: Pillow not available - image processing disabled")
     print(f"    Install: {sys.executable} -m pip install pillow")
@@ -9886,11 +10331,15 @@ except ModuleNotFoundError:
 try:
     import GPUtil
     GPUTIL_AVAILABLE = True
-except ModuleNotFoundError:
+except Exception:  # missing or broken: carry on without it
     GPUTIL_AVAILABLE = False
     print("[*] WARNING: GPUtil not available - GPU monitoring disabled")
     print(f"    Install: {sys.executable} -m pip install gputil")
     GPUtil = None
+
+_install_network_guard()
+# Start the first check now so the answer is ready before it is needed.
+_background_refresh("connectivity", _refresh_connectivity)
 
 from io import BytesIO
 # ================================================================================
@@ -10206,6 +10655,17 @@ SAFE_A_DIM = getattr(curses, 'A_DIM', 0)
 SAFE_ACS_BLOCK = getattr(curses, 'ACS_BLOCK', '█')
 SAFE_ACS_HLINE = getattr(curses, 'ACS_HLINE', '-')
 SAFE_ACS_VLINE = getattr(curses, 'ACS_VLINE', '|')
+
+# The logger and plugin modules are needed right below, so on a first run they are
+# written here instead of being missing until the second start.
+for _name, _text in (("logger_system.py", EMBEDDED_LOGGER_SYSTEM), ("plugin_system.py", EMBEDDED_PLUGIN_SYSTEM)):
+    _path = os.path.join(SCRIPT_DIR, _name)
+    if not os.path.exists(_path):
+        try:
+            with open(_path, 'w', encoding='utf-8', newline='') as _f:
+                _f.write(_text)
+        except OSError:
+            pass
 
 # Import centralized logging system (from script directory)
 try:
@@ -10732,7 +11192,7 @@ def display_performance_stats():
     global PERFORMANCE_MONITOR, CACHE_SYSTEM, THREAD_POOL
 
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("⚡ PERFORMANCE MONITORING DASHBOARD")
 
         c = get_current_color()
@@ -10904,6 +11364,8 @@ class ResilienceLogger:
                 pass  # Silent fail for logging failures
 
         # Also log to console for visibility (with fallback if COLORS not defined yet)
+        if threading.current_thread() is not threading.main_thread():
+            return  # already in the log file; printing here would garble the screen
         if level in [ErrorLevel.CRITICAL, ErrorLevel.ERROR, ErrorLevel.WARNING]:
             try:
                 colored_output = f"{COLORS['1'][0]}{log_entry}{RESET}" if level != ErrorLevel.WARNING else f"{COLORS['4'][0]}{log_entry}{RESET}"
@@ -10936,6 +11398,19 @@ class ResilienceLogger:
             "timestamp": datetime.now().isoformat()
         }
         return report
+
+class _MainThreadOnly(logging.Filter):
+    """Keeps background threads from writing log lines over the screen."""
+    def filter(self, record):
+        return record.thread == threading.main_thread().ident
+
+def _quiet_console_logging():
+    """Console log handlers show main-thread messages only; files keep everything."""
+    for name in ("pythonOS", ""):
+        for handler in logging.getLogger(name).handlers:
+            if isinstance(handler, logging.StreamHandler) and not isinstance(handler, logging.FileHandler):
+                if not any(isinstance(f, _MainThreadOnly) for f in handler.filters):
+                    handler.addFilter(_MainThreadOnly())
 
 # Global resilience logger instance
 RESILIENCE_LOGGER = ResilienceLogger()
@@ -11118,7 +11593,7 @@ class SafeFeatureContext:
 def display_system_health():
     """Display system health report including errors, recovery stats, and feature status."""
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("🏥 SYSTEM HEALTH & RESILIENCE REPORT")
 
         c = get_current_color()
@@ -11218,7 +11693,7 @@ def display_system_health():
 def display_security_audit():
     """Display security audit log viewer."""
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("🔒 SECURITY AUDIT LOG")
 
         c = get_current_color()
@@ -11295,7 +11770,7 @@ def display_security_audit():
         if choice == '0':
             break
         elif choice == 'F':
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("⚠️  FAILED SECURITY ATTEMPTS")
             failed = AUDIT_LOGGER.get_failed_attempts()
             if not failed:
@@ -11306,7 +11781,7 @@ def display_security_audit():
                     print(f"[{event['timestamp']}] {event['user']:15} | {event['action']:20} | {event['details']}")
             input(f"\n{BOLD}Press Enter to continue...{RESET}")
         elif choice == 'R':
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("📝 RECENT SECURITY EVENTS")
             recent = AUDIT_LOGGER.get_recent_events(count=100)
             print(f"\n{BOLD}Total Events: {len(AUDIT_LOGGER.events)}{RESET}\n")
@@ -11322,7 +11797,7 @@ def display_logging_menu():
         return
 
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("📋 CENTRALIZED LOGGING SYSTEM")
 
         c = get_current_color()
@@ -11383,7 +11858,7 @@ def display_logging_menu():
 
 def _view_recent_logs():
     """View recent logs."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("📊 RECENT LOGS")
 
     logs = LOGGER.get_recent_logs(count=50)
@@ -11404,7 +11879,7 @@ def _view_recent_logs():
 
 def _view_error_logs():
     """View error and critical logs."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("❌ ERROR LOGS")
 
     logs = LOGGER.get_error_logs(count=50)
@@ -11425,7 +11900,7 @@ def _view_error_logs():
 
 def _view_logs_by_component():
     """View logs by component."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🏢 LOGS BY COMPONENT")
 
     stats = LOGGER.get_statistics()
@@ -11444,7 +11919,7 @@ def _view_logs_by_component():
 
         logs = LOGGER.get_logs_by_component(component, count=30)
 
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header(f"LOGS: {component}")
         print(f"\n{BOLD}Showing {len(logs)} recent logs for {component}:{RESET}\n")
 
@@ -11464,7 +11939,7 @@ def _view_logs_by_component():
 
 def _show_log_statistics():
     """Show logging statistics."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("📈 LOGGING STATISTICS")
 
     stats = LOGGER.get_statistics()
@@ -11490,7 +11965,7 @@ def _show_log_statistics():
 
 def _show_log_files_info():
     """Show log files information."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("💾 LOG FILES INFORMATION")
 
     info = LOGGER.get_log_files_info()
@@ -11512,7 +11987,7 @@ def _show_log_files_info():
 
 def _search_logs():
     """Search logs for pattern."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🔍 SEARCH LOGS")
 
     pattern = input(f"\n{BOLD}Enter search pattern: {RESET}").strip()
@@ -11522,7 +11997,7 @@ def _search_logs():
     analyzer = LogAnalyzer(LOGGER)
     results = analyzer.find_logs(pattern, count=50)
 
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header(f"SEARCH RESULTS: {pattern}")
     print(f"\n{BOLD}Found {len(results)} matching logs:{RESET}\n")
 
@@ -11540,7 +12015,7 @@ def _search_logs():
 
 def _export_logs_to_json():
     """Export logs to JSON file."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("📤 EXPORT LOGS TO JSON")
 
     timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -11557,7 +12032,7 @@ def _export_logs_to_json():
 
 def _clear_log_buffer():
     """Clear in-memory log buffer."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🗑️  CLEAR LOG BUFFER")
 
     confirm = input(f"\n{BOLD}Clear all logs in memory? (yes/no): {RESET}").strip().lower()
@@ -11572,7 +12047,7 @@ def _clear_log_buffer():
 
 def _show_component_health():
     """Show component health report."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🏥 COMPONENT HEALTH REPORT")
 
     analyzer = LogAnalyzer(LOGGER)
@@ -11600,7 +12075,7 @@ def _show_component_health():
 def display_security_audit_menu():
     """Display security audit menu with comprehensive options."""
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("🔒 SECURITY AUDIT CENTER")
 
         c = get_current_color()
@@ -11642,7 +12117,7 @@ def display_security_audit_menu():
 
 def encrypt_credentials_file():
     """Encrypt the credentials.json file."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🔐 ENCRYPT CREDENTIALS FILE")
 
     creds_file = os.path.expanduser("~/.pythonosrc/credentials.json")
@@ -11714,7 +12189,7 @@ def encrypt_credentials_file():
 
 def decrypt_credentials_file():
     """Decrypt the credentials.json file."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🔓 DECRYPT CREDENTIALS FILE")
 
     creds_encrypted = os.path.expanduser("~/.pythonosrc/credentials.json.encrypted")
@@ -11775,7 +12250,7 @@ def decrypt_credentials_file():
 
 def show_rate_limiter_status():
     """Show current rate limiter status."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🚫 RATE LIMITER STATUS")
 
     c = get_current_color()
@@ -11803,7 +12278,7 @@ def show_rate_limiter_status():
 
 def show_failed_attempts():
     """Show failed security attempts."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("⚠️  FAILED SECURITY ATTEMPTS")
 
     c = get_current_color()
@@ -11823,7 +12298,7 @@ def show_failed_attempts():
 
 def reset_rate_limiters():
     """Reset all rate limiters."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🔄 RESET RATE LIMITERS")
 
     confirm = input(f"\n{BOLD}⚠️  Reset all rate limiters? (yes/no): {RESET}").strip().lower()
@@ -11846,7 +12321,7 @@ def reset_rate_limiters():
 
 def purge_old_logs():
     """Purge logs older than 30 days."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🧹 PURGE OLD LOGS")
 
     log_dir = os.path.expanduser("~/.pythonosrc/logs")
@@ -11893,7 +12368,7 @@ def purge_old_logs():
 
 def generate_new_encryption_key():
     """Generate a new encryption key."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🔑 GENERATE ENCRYPTION KEY")
 
     key_file = os.path.expanduser("~/.pythonosrc/encryption.key")
@@ -13386,7 +13861,7 @@ def feature_database_log_center():
     """Database & Log Files Management Center - Advanced Version."""
     while True:
 
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("💾 Database & Log Files Center - Advanced")
 
         # Quick stats
@@ -13585,7 +14060,7 @@ def feature_database_log_center():
 
 def _view_log_files():
     """View log files by category."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("📋 Log Files by Category")
 
     print(f"\n{BOLD}Select Category:{RESET}")
@@ -13613,7 +14088,7 @@ def _view_log_files():
                     page_size = 10
                     page = 0
                     while True:
-                        os.system('cls' if os.name == 'nt' else 'clear')
+                        _clear_screen()
                         print_header(f"📋 Logs: {LOG_CATEGORIES[category]}")
                         start = page * page_size
                         end = start + page_size
@@ -13644,7 +14119,7 @@ def _view_log_files():
                                     file_path = os.path.join(cat_dir, page_items[file_idx])
                                     with open(file_path, 'r', encoding='utf-8') as f:
                                         content = f.read()
-                                    os.system('cls' if os.name == 'nt' else 'clear')
+                                    _clear_screen()
                                     print_header(f"📄 {page_items[file_idx]}")
                                     print(content[:2000])
                                     if len(content) > 2000:
@@ -13657,7 +14132,7 @@ def _view_log_files():
 
 def _search_logs():
     """Search logs in database."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🔍 Search Logs")
 
     search_term = input(f"\n{BOLD}Enter search term: {RESET}").strip()
@@ -13692,7 +14167,7 @@ def _search_logs():
 
 def _database_statistics():
     """Show detailed database statistics."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("📊 Database Statistics")
 
     try:
@@ -13744,7 +14219,7 @@ def _database_statistics():
 
 def _file_tracking_browser():
     """Browse tracked files."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("📂 File Tracking Browser")
 
     try:
@@ -13761,7 +14236,7 @@ def _file_tracking_browser():
             page_size = 8
             page = 0
             while True:
-                os.system('cls' if os.name == 'nt' else 'clear')
+                _clear_screen()
                 print_header("📂 File Tracking Browser")
                 start = page * page_size
                 end = start + page_size
@@ -13792,7 +14267,7 @@ def _file_tracking_browser():
 
 def _swap_cache_management():
     """Manage swap cache system."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🚀 Swap Cache Management")
 
     try:
@@ -13836,7 +14311,7 @@ def _swap_cache_management():
 
 def _export_database():
     """Export database to SQL or JSON."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("💾 Export Database")
 
     print(f"\n{BOLD}Export Format:{RESET}")
@@ -13898,7 +14373,7 @@ def _export_database():
 
 def _import_data():
     """Import data from JSON."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("📥 Import Data")
 
     import_file = input(f"\n{BOLD}Enter JSON file path: {RESET}").strip()
@@ -13939,7 +14414,7 @@ def _import_data():
 
 def _clean_optimize():
     """Clean and optimize database."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🧹 Clean & Optimize")
 
     print(f"\n{BOLD}Optimization Options:{RESET}")
@@ -13976,7 +14451,7 @@ def _clean_optimize():
 
 def _database_settings():
     """Database settings and configuration."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("⚙️ Database Settings")
 
     print(f"\n{BOLD}Database Information:{RESET}")
@@ -14036,7 +14511,7 @@ def _db_execute_sql(cursor, sql):
     return None, cursor.rowcount
 
 def _db_interactive_sql_console():
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🧠 SQL Console")
     print("Enter SQL statements. Type 'run' on a blank line to execute.")
     print("Type 'exit' to return.")
@@ -14070,7 +14545,7 @@ def _db_interactive_sql_console():
 
 def _db_table_manager():
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("🧱 Table Manager")
         print(" [1] Create Table")
         print(" [2] Alter Table (Add Column)")
@@ -14118,7 +14593,7 @@ def _db_table_manager():
         input("\nPress Enter to continue...")
 
 def _db_transaction_console():
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🔐 Transaction Console")
     print("Enter SQL statements. Type 'commit' or 'rollback' to finish.")
     print("Type 'exit' to return without changes.")
@@ -14151,7 +14626,7 @@ def _db_transaction_console():
                 print(f"❌ SQL error: {e}")
 
 def _db_quick_crud():
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🧩 Quick CRUD")
     print(" [1] INSERT")
     print(" [2] UPDATE")
@@ -14240,7 +14715,7 @@ def _db_import_csv():
         print(f"❌ Import error: {e}")
 
 def _db_generate_report():
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("📊 Report Generator")
     print(" [1] CSV report (log_entries)")
     print(" [2] JSON report (log_entries)")
@@ -14309,7 +14784,7 @@ def _db_generate_report():
     input("\nPress Enter to continue...")
 
 def _db_clean_transform():
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🧽 Data Cleaning & Transformation")
     print(" [1] Trim whitespace in log_entries.data")
     print(" [2] Normalize category to lowercase")
@@ -14351,7 +14826,7 @@ def _db_run_scheduled_tasks():
 
 def _db_schedule_tasks_menu():
     global _db_scheduler_running
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("⏱️ Task Scheduler")
     print(" [1] Schedule backup (every 30 min)")
     print(" [2] Schedule clean expired cache (every 15 min)")
@@ -14405,7 +14880,7 @@ def _db_schedule_tasks_menu():
     input("\nPress Enter to continue...")
 
 def _db_analysis_dashboard():
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("📈 Analysis & Visualization")
     with _db_connect() as conn:
         cursor = conn.cursor()
@@ -14423,7 +14898,7 @@ def _db_analysis_dashboard():
     input("\nPress Enter to continue...")
 
 def _db_ml_probe():
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🧪 ML Integration")
     try:
         from sklearn.feature_extraction.text import TfidfVectorizer
@@ -14501,7 +14976,7 @@ def _db_api_server_start():
     print(f"✅ DB API running on port {DB_API_PORT} (path: /stats)")
 
 def _db_orm_view():
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🧬 ORM View (Lightweight)")
     with _db_connect() as conn:
         conn.row_factory = sqlite3.Row
@@ -14514,7 +14989,7 @@ def _db_orm_view():
 
 def _advanced_database_suite():
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("🧭 Advanced Database Suite")
         print(" [1] Core DB Operations (CRUD + SQL + Tables + Transactions)")
         print(" [2] Data Management & Automation")
@@ -14526,7 +15001,7 @@ def _advanced_database_suite():
             break
         elif choice == '1':
             while True:
-                os.system('cls' if os.name == 'nt' else 'clear')
+                _clear_screen()
                 print_header("⚙️ Core DB Operations")
                 print(" [1] SQL Console")
                 print(" [2] Table Manager")
@@ -14546,7 +15021,7 @@ def _advanced_database_suite():
                     _db_transaction_console()
         elif choice == '2':
             while True:
-                os.system('cls' if os.name == 'nt' else 'clear')
+                _clear_screen()
                 print_header("🧰 Data Management & Automation")
                 print(" [1] Backup Database")
                 print(" [2] Restore Database")
@@ -14595,7 +15070,7 @@ def _advanced_database_suite():
                     _db_schedule_tasks_menu()
         elif choice == '3':
             while True:
-                os.system('cls' if os.name == 'nt' else 'clear')
+                _clear_screen()
                 print_header("🔬 Advanced Analysis & App Dev")
                 print(" [1] ORM View (lightweight)")
                 print(" [2] Data Analysis & Visualization")
@@ -14617,7 +15092,7 @@ def _advanced_database_suite():
 
 def _lite_scan():
     """Quick system snapshot - essential data capture."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🔍 Lite Scan - Quick System Snapshot")
 
     print(f"{COLORS['6'][0]}Starting Lite Scan...{RESET}\n")
@@ -14663,7 +15138,7 @@ def _lite_scan():
     scan_data.append("\n[NETWORK INFORMATION]")
     try:
         hostname = socket.gethostname()
-        local_ip = socket.gethostbyname(hostname)
+        local_ip = _local_ip()
         scan_data.append(f"Hostname: {hostname}")
         scan_data.append(f"Local IP: {local_ip}")
     except:
@@ -14713,7 +15188,7 @@ def _lite_scan():
 
 def _aggressive_scan():
     """Deep intelligence gathering - comprehensive system scan."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🚨 Aggressive Scan - Deep Intelligence Gathering")
 
     print(f"{COLORS['1'][0]}⚠️  WARNING: This scan will collect extensive system data{RESET}")
@@ -14819,7 +15294,7 @@ def _aggressive_scan():
     scan_data.append("\n[SECTION 5: NETWORK INTELLIGENCE]")
     try:
         hostname = socket.gethostname()
-        local_ip = socket.gethostbyname(hostname)
+        local_ip = _local_ip()
         scan_data.append(f"Hostname: {hostname}")
         scan_data.append(f"Local IP: {local_ip}")
     except:
@@ -14884,7 +15359,7 @@ def _aggressive_scan():
         scan_data.append(f"AS: {geo_data.get('as', 'N/A')}")
         scan_data.append(f"Timezone: {geo_data.get('timezone', 'N/A')}")
     except:
-        scan_data.append("Geolocation data unavailable")
+        scan_data.append("Public IP / location / ISP: N/A")
 
     weather_data = get_weather_data()
     if weather_data:
@@ -15606,7 +16081,7 @@ def _launch_dynamic_target(path):
 def feature_dynamic_apps_launcher():
     """Launch apps/widgets discovered in pythonOS_data/dynamic_apps."""
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("🧩 Dynamic Apps Launcher")
         launchables = _gather_dynamic_launchables()
         if not launchables:
@@ -15632,7 +16107,7 @@ def feature_dynamic_apps_launcher():
 def feature_dynamic_folder_center():
     """Dynamic Folder manager for auto-linked installs."""
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("🧩 Dynamic Folder Center")
         registry = _sync_dynamic_from_files()
         print(f"{BOLD}Dynamic Base:{RESET} {os.path.abspath(_get_dynamic_apps_dir())}")
@@ -15722,7 +16197,7 @@ def _get_ram_drive_status():
 
 def feature_ram_drive():
     """Enable RAM drive for pythonOS_data to speed up IO-heavy operations."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🧠 Ram Drive Branch")
     print("Branch? Offload pythonOS_data to RAM for faster IO.")
     branch = input("Branch? (y/n): ").strip().lower()
@@ -15762,7 +16237,7 @@ def feature_ram_drive():
 def feature_ai_tactical_status():
     """Display comprehensive status of AI and Tactical modules."""
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("🤖 AI-TACTICAL INTEGRATION STATUS")
 
         status = AI_TACTICAL_BRIDGE.get_status()
@@ -15836,7 +16311,7 @@ def feature_ai_tactical_status():
 
 def _test_integrated_workflow():
     """Test integrated AI + Tactical workflow."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🔄 INTEGRATED WORKFLOW TEST")
 
     if not AI_TACTICAL_BRIDGE.ai_module and not AI_TACTICAL_BRIDGE.tactical_module:
@@ -15921,7 +16396,7 @@ def _test_integrated_workflow():
 
 def _view_command_history():
     """Display command execution history."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("📜 COMMAND HISTORY")
 
     if not AI_TACTICAL_BRIDGE.command_history:
@@ -15943,7 +16418,7 @@ def _view_command_history():
 def feature_ai_tactical_control_panel():
     """Interactive control panel for AI-Tactical operations."""
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("🎛️ AI-TACTICAL CONTROL PANEL")
 
         print(f"\n{BOLD}AI Status:{RESET} {'✅ Ready' if AI_TACTICAL_BRIDGE.ai_module else '❌ Not available'}")
@@ -15975,7 +16450,7 @@ def feature_ai_tactical_control_panel():
 
 def _ai_module_control():
     """Control panel for AI module operations."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🤖 AI MODULE CONTROL")
 
     if not AI_TACTICAL_BRIDGE.ai_module:
@@ -16002,7 +16477,7 @@ def _ai_module_control():
 
 def _tactical_system_control():
     """Control panel for tactical systems."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🎯 TACTICAL SYSTEM CONTROL")
 
     if not AI_TACTICAL_BRIDGE.tactical_module:
@@ -16044,7 +16519,7 @@ def _tactical_system_control():
 
 def _integrated_operations_menu():
     """Menu for integrated AI + Tactical operations."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🔄 INTEGRATED OPERATIONS")
 
     if not (AI_TACTICAL_BRIDGE.ai_module and AI_TACTICAL_BRIDGE.tactical_module):
@@ -16953,7 +17428,7 @@ SERVER_INSTANCE = None
 def feature_server_client_switch():
     """Encrypted messaging between pythonOS instances."""
     global SERVER_INSTANCE
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🔗 Server/Client Switch - Encrypted Messaging")
 
     while True:
@@ -17070,7 +17545,7 @@ def feature_meshtastic_app():
 def _feature_messaging_submenu():
     """Messaging submenu with Chat, SMS, and Advanced options."""
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("💬 Messaging Center")
 
         print(f"\n{BOLD}Messaging Options:{RESET}")
@@ -17095,7 +17570,7 @@ def _feature_messaging_submenu():
 
 def _messaging_server_client_chat():
     """Real-time server/client chat using sockets."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🔐 Server/Client Chat - Real-Time Communication")
 
     print(f"\n{BOLD}Chat Server/Client Module:{RESET}")
@@ -17129,7 +17604,7 @@ def _messaging_server_client_chat():
 
 def _chat_server_mode():
     """Start a chat server for accepting client connections."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🖥️  Chat Server - Accepting Connections")
 
     try:
@@ -17228,7 +17703,7 @@ def _chat_server_mode():
 
 def _chat_client_mode():
     """Connect to a chat server as a client."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("💻 Chat Client - Connect to Server")
 
     try:
@@ -17297,7 +17772,7 @@ def _chat_client_mode():
 
 def _socket_programming_guide():
     """Display socket programming guide and concepts."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("📚 Socket Programming Guide")
 
     print(f"\n{BOLD}What is Socket Programming?{RESET}")
@@ -17343,7 +17818,7 @@ client.close(){RESET}""")
 
 def _messaging_sms_via_email():
     """Send SMS via email using carrier gateways."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("📱 SMS via Email Gateway")
 
     print(f"\n{BOLD}Send Text Messages Using Email:{RESET}")
@@ -17382,7 +17857,7 @@ def _messaging_sms_via_email():
 
 def _send_sms_via_email():
     """Send actual SMS via email."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("📬 Send SMS Message")
 
     try:
@@ -17450,7 +17925,7 @@ def _send_sms_via_email():
 
 def _setup_email_for_sms():
     """Guide for setting up email for SMS."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🔧 Setup Email for SMS")
 
     print(f"\n{BOLD}Gmail Setup Instructions:{RESET}")
@@ -17481,7 +17956,7 @@ def _setup_email_for_sms():
 
 def _sms_email_code_examples():
     """Show code examples for SMS via email."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("📚 SMS via Email - Code Examples")
 
     print(f"\n{BOLD}Example 1: Simple SMS{RESET}")
@@ -17533,7 +18008,7 @@ finally:
 
 def _messaging_advanced_apis():
     """Advanced messaging with external APIs."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🚀 Advanced Messaging APIs")
 
     print(f"\n{BOLD}Professional Messaging Platforms:{RESET}")
@@ -17587,7 +18062,7 @@ def _messaging_advanced_apis():
 
 def _twilio_setup_guide():
     """Twilio setup and usage guide."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("Twilio Setup Guide")
 
     print(f"\n{BOLD}Step 1: Create Account{RESET}")
@@ -17627,7 +18102,7 @@ message = client.messages.create(
 
 def _vonage_setup_guide():
     """Vonage (Nexmo) setup and usage guide."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("Vonage Setup Guide")
 
     print(f"\n{BOLD}Step 1: Create Account{RESET}")
@@ -17667,7 +18142,7 @@ response = client.sms.send_message(
 
 def _api_code_examples():
     """Show code examples for various messaging APIs."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("📚 Advanced Messaging - Code Examples")
 
     print(f"\n{BOLD}Twilio - Send SMS{RESET}")
@@ -17714,7 +18189,7 @@ except Exception as e:
 def _server_mode_handler(server):
     """Handle server mode operations with interactive chat."""
     global SERVER_INSTANCE
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🖥️  Server Mode - Listen for encrypted messages")
 
     if SERVER_INSTANCE and SERVER_INSTANCE.running:
@@ -17748,7 +18223,7 @@ def _server_mode_handler(server):
                 current_clients = len(SERVER_INSTANCE.connected_clients)
 
                 if current_clients > 0:
-                    os.system('cls' if os.name == 'nt' else 'clear')
+                    _clear_screen()
                     print_header("🖥️  Server Mode - Interactive Chat")
                     print(f"\n{COLORS['2'][0]}✓ Server listening on port {port}{RESET}")
                     print(f"{COLORS['6'][0]}Connected clients: {current_clients}{RESET}")
@@ -17777,7 +18252,7 @@ def _server_mode_handler(server):
                         print(f"\n{COLORS['2'][0]}✓ Message sent to {current_clients} client(s){RESET}")
                         time.sleep(0.5)
                 else:
-                    os.system('cls' if os.name == 'nt' else 'clear')
+                    _clear_screen()
                     print_header("🖥️  Server Mode - Waiting for Connections")
                     print(f"\n{COLORS['6'][0]}Server listening on port {port}{RESET}")
                     print(f"{COLORS['4'][0]}Waiting for client connections...{RESET}")
@@ -17806,7 +18281,7 @@ def _server_mode_handler(server):
 
 def _client_mode_handler():
     """Handle client mode operations with bidirectional messaging."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("💻 Client Mode - Send encrypted messages")
 
     host = input("Enter server host (IP address): ").strip()
@@ -17858,7 +18333,7 @@ def _client_mode_handler():
 def _show_connection_status():
     """Display current connection status."""
     global SERVER_INSTANCE
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("📊 Connection Status")
 
     if SERVER_INSTANCE and SERVER_INSTANCE.running:
@@ -17876,7 +18351,7 @@ def _show_connection_status():
 
 def _security_settings():
     """Configure security settings."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🔐 Security Settings")
 
     print(f"\n{BOLD}Encryption Configuration:{RESET}")
@@ -17904,7 +18379,7 @@ def _security_settings():
 
 def _show_message_logs():
     """Display message logs and history."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("📜 Message Logs")
 
     print(f"{BOLD}Message History:{RESET}")
@@ -17956,6 +18431,30 @@ class VisualFXFilter:
             r"([\U0001F1E6-\U0001F1FF]{1,2}|[\U0001F300-\U0001F5FF\U0001F600-\U0001F64F\U0001F680-\U0001F6FF\U0001F700-\U0001F77F\U0001F780-\U0001F7FF\U0001F800-\U0001F8FF\U00002600-\U000026FF\U00002700-\U000027BF\U00002B00-\U00002BFF\U00002300-\U000023FF]+)",
             flags=re.UNICODE
         )
+        self._ansi_split = re.compile(r'(\x1b\[[0-9;]*m)')
+        self._known_pattern = re.compile('(' + '|'.join(re.escape(e) for e in self.emoji_to_group.keys()) + ')')
+        # While a frame is open, output of the thread that opened it is collected
+        # and then shown in a single write, which removes flicker.
+        self._frame = None
+        self._frame_owner = None
+
+    def begin_frame(self):
+        if self._frame is None:
+            self._frame, self._frame_owner = [], threading.get_ident()
+
+    def end_frame(self):
+        if self._frame is not None and self._frame_owner == threading.get_ident():
+            chunk, self._frame, self._frame_owner = "".join(self._frame), None, None
+            self.stdout.write(chunk)
+            self.stdout.flush()
+
+    def write_raw(self, text):
+        """Write text unchanged (control sequences)."""
+        if self._frame is not None and self._frame_owner == threading.get_ident():
+            self._frame.append(text)
+        else:
+            self.stdout.write(text)
+            self.stdout.flush()
 
     # ===== PROXY ALL MISSING STDOUT ATTRIBUTES =====
     @property
@@ -17998,12 +18497,16 @@ class VisualFXFilter:
         # Always process emoji (we "take note" of them and animate grouped variants).
         process_only_emojis = (self.mode == 0)
 
+        # Plain text has nothing to animate
+        if process_only_emojis and message.isascii():
+            return self._emit(message)
+
         # Split ANSI codes so we don't break colors
-        parts = re.split(r'(\x1b\[[0-9;]*m)', message)
+        parts = self._ansi_split.split(message)
         transformed = []
 
         for part in parts:
-            if part.startswith('\x1b'):
+            if part.startswith('\x1b') or (process_only_emojis and part.isascii()):
                 transformed.append(part)
                 continue
 
@@ -18074,8 +18577,7 @@ class VisualFXFilter:
                         return grp[frame_idx % len(grp)]
                     return ch
 
-                known_pattern = re.compile('(' + '|'.join(re.escape(e) for e in self.emoji_to_group.keys()) + ')')
-                new_str = known_pattern.sub(_replace_known, new_str)
+                new_str = self._known_pattern.sub(_replace_known, new_str)
 
                 def _color_wrap(m):
                     ch = m.group(0)
@@ -18092,10 +18594,18 @@ class VisualFXFilter:
 
             transformed.append(new_str)
 
-        self.stdout.write("".join(transformed))
+        self._emit("".join(transformed))
+
+    def _emit(self, text):
+        if self._frame is not None and self._frame_owner == threading.get_ident():
+            self._frame.append(text)
+        else:
+            self.stdout.write(text)
 
     def flush(self):
         """Flush the underlying stdout."""
+        if self._frame is not None and self._frame_owner == threading.get_ident():
+            return
         try:
             self.stdout.flush()
         except Exception:
@@ -18139,6 +18649,15 @@ if not SAFE_MODE_ENABLED and not isinstance(sys.stdout, VisualFXFilter):
         SAFE_MODE_ENABLED = True
         print("[!] VisualFXFilter initialization failed - disabling graphics")
 
+def _begin_frame():
+    """Collect the output of this thread until _end_frame() or the next input()."""
+    if isinstance(sys.stdout, VisualFXFilter):
+        sys.stdout.begin_frame()
+
+def _end_frame():
+    if isinstance(sys.stdout, VisualFXFilter):
+        sys.stdout.end_frame()
+
 def _ensure_cursor_visible():
     """Ensure cursor is visible (safe for all terminals)."""
     if not SAFE_MODE_ENABLED:
@@ -18152,6 +18671,7 @@ try:
     import builtins as _builtins
     _orig_input = _builtins.input
     def input(prompt=""):
+        _end_frame()
         _ensure_cursor_visible()
         return _orig_input(prompt)
     _builtins.input = input
@@ -18169,13 +18689,20 @@ weather_cache = {"temp": "N/A", "icon": "☁️", "humidity": "N/A", "wind": "N/
 
 # helper to fetch HTTP data with subprocess fallback when requests isn't available
 
+from urllib.parse import urlsplit
+
 def _http_get_text(url: str, timeout: float = 5.0) -> str:
     """Return the text response from a URL using requests or curl/wget as fallback."""
+    if not _host_is_local(urlsplit(url).hostname) and not _internet_available():
+        return ""
     if REQUESTS_AVAILABLE and requests is not None:
         try:
-            return requests.get(url, timeout=timeout).text
+            response = requests.get(url, timeout=timeout)
+            return response.text if response.ok else ""
+        except requests.exceptions.SSLError:
+            pass  # curl may know certificates that Python does not
         except Exception:
-            pass
+            return ""
     # try command line tools
     for cmd in (["curl", "-s", url], ["wget", "-qO-", url]):
         try:
@@ -18214,6 +18741,42 @@ metal_cache = {
     "last_update": 0.0,
 }
 
+def _reset_prices(cache):
+    """Show N/A instead of old prices.  Used when there is no internet."""
+    for entry in cache.values():
+        if isinstance(entry, dict):
+            entry["price"] = NA
+            if "change_24h" in entry:
+                entry["change_24h"] = None
+    cache["last_update"] = 0.0
+
+def _prices_snapshot(name, cache, fetch, ttl):
+    """Return a price cache immediately and refresh it in the background if old."""
+    if _known_offline():
+        _reset_prices(cache)
+    if time.time() - float(cache.get("last_update", 0)) >= ttl:
+        _background_refresh(name, fetch, min_interval=min(ttl, 15))
+    return cache
+
+def crypto_snapshot():
+    return _prices_snapshot("crypto", crypto_cache, get_crypto_prices, 15)
+
+def metals_snapshot():
+    return _prices_snapshot("metals", metal_cache, get_metal_prices, 60)
+
+def weather_snapshot():
+    """Return the current weather immediately and refresh it in the background."""
+    if _known_offline():
+        _reset_weather()
+    if time.time() - float(weather_cache.get("last_update", 0) or 0) >= 300 or weather_cache.get("unit") != temp_unit:
+        _background_refresh(f"weather_{temp_unit}", get_weather_data, min_interval=15)
+    return weather_cache
+
+def _prefetch_live_data():
+    """Fetch weather and prices while the welcome screen is showing."""
+    if _internet_available():
+        crypto_snapshot(); metals_snapshot(); weather_snapshot()
+
 @retry_with_backoff(max_attempts=3, initial_delay=0.5, backoff_factor=1.5, feature_name="Crypto_API")
 @graceful_degradation(fallback={"bitcoin": {"price": "N/A", "change_24h": None}, "ethereum": {"price": "N/A", "change_24h": None}}, feature_name="Crypto_Ticker")
 def get_crypto_prices(force_refresh: bool = False, ttl: int = 15):
@@ -18223,6 +18786,9 @@ def get_crypto_prices(force_refresh: bool = False, ttl: int = 15):
     """
     global crypto_cache
     now = time.time()
+    if not _internet_available():
+        _reset_prices(crypto_cache)
+        return crypto_cache
     if not force_refresh and (now - float(crypto_cache.get("last_update", 0))) < ttl:
         return crypto_cache
 
@@ -18242,7 +18808,9 @@ def get_crypto_prices(force_refresh: bool = False, ttl: int = 15):
         # CoinGecko supports query string parameters
         from urllib.parse import urlencode
         full_url = cg_url + "?" + urlencode(params)
-        data = _http_get_json(full_url, timeout=4) or []
+        data = _http_get_json(full_url, timeout=4)
+        if not isinstance(data, list) or not data:
+            raise ValueError("CoinGecko returned no prices")  # use Coinbase below
         for coin in data:
             cid = coin.get("id")
             if cid in ("bitcoin", "ethereum"):
@@ -18287,6 +18855,9 @@ def get_metal_prices(force_refresh: bool = False, ttl: int = 60):
     """
     global metal_cache
     now = time.time()
+    if not _internet_available():
+        _reset_prices(metal_cache)
+        return metal_cache
     if not force_refresh and (now - float(metal_cache.get("last_update", 0))) < ttl:
         return metal_cache
 
@@ -18349,10 +18920,7 @@ def get_metal_prices(force_refresh: bool = False, ttl: int = 60):
 
 def _format_metals_ticker_short():
     """Return a compact single-line metals ticker for REPORT COMPLETE and other displays."""
-    try:
-        prices = get_metal_prices()
-    except Exception:
-        prices = metal_cache
+    prices = metals_snapshot()
 
     def _fmt(k, label):
         entry = (prices.get(k, {}) or {})
@@ -18379,10 +18947,7 @@ def _format_crypto_ticker_short():
 
     Example: "BTC $26,123 ▲1.2%  ETH $1,623 ▼0.4%  coinbase.com"
     """
-    try:
-        prices = get_crypto_prices()
-    except Exception:
-        prices = crypto_cache
+    prices = crypto_snapshot()
 
     def _fmt(symbol_key, label):
         entry = prices.get(symbol_key, {}) or {}
@@ -18466,39 +19031,42 @@ def get_weather_data():
     `weather_cache` used by the live ticker so background callers don't need
     to assign the return value manually.
     """
-    global weather_cache
-    # Try to get cached data first using performance cache system (5 minute cache = 300 seconds)
-    cached = get_cached_or_compute(
-        "weather_data_live",
-        _fetch_weather_live,
-        ttl=300  # 5 minutes
-    )
+    if not _internet_available():
+        _reset_weather()
+        return dict(weather_cache)
 
-    # Normalize and push into global `weather_cache` for the live ticker
-    if isinstance(cached, dict):
-        # preserve previously known fields when absent
-        for k in ("temp", "icon", "humidity", "wind", "city", "feels"):
-            if k in cached and cached[k] is not None:
-                weather_cache[k] = cached[k]
-        weather_cache.setdefault("last_update", 0.0)
-        try:
-            weather_cache["last_update"] = float(time.time())
-        except Exception:
-            weather_cache["last_update"] = 0.0
+    # The unit is part of the key so that switching C/F takes effect at once.
+    unit = temp_unit
+    cache_key = f"weather_data_live_{unit}"
+    data = CACHE_SYSTEM.get(cache_key) if CACHE_SYSTEM else None
+    if data is None:
+        data = _fetch_weather_live()
+        # Only good answers are kept; a failure must not hide the weather for
+        # minutes after the connection is back.
+        if isinstance(data, dict) and data.get("temp", NA) != NA and CACHE_SYSTEM:
+            CACHE_SYSTEM.set(cache_key, data, ttl=300)
 
-    return cached
+    _reset_weather()
+    if isinstance(data, dict) and data.get("temp", NA) != NA:
+        weather_cache.update({k: v for k, v in data.items() if v is not None})
+        weather_cache["last_update"] = time.time()
+        weather_cache["unit"] = unit
+    return dict(weather_cache)
+
+def _reset_weather():
+    weather_cache.update(temp=NA, feels=NA, humidity=NA, wind=NA, city=NA, icon="☁️", last_update=0.0, unit=temp_unit)
 
 @retry_with_backoff(max_attempts=3, initial_delay=1, backoff_factor=2, feature_name="Weather_API")
-@graceful_degradation(fallback={"temp": "N/A", "icon": "❓", "city": "Unknown"}, feature_name="Weather_Display")
+@graceful_degradation(fallback={"temp": "N/A"}, feature_name="Weather_Display")
 def _fetch_weather_live(*args, **kwargs):
     """Actually fetch weather data from APIs with resilience."""
     try:
         # 1. Get location via IP (cached for 1 hour)
-        geo = get_cached_or_compute(
-            "geo_location",
-            _fetch_geo_location,
-            ttl=3600
-        )
+        geo = CACHE_SYSTEM.get("geo_location") if CACHE_SYSTEM else None
+        if not geo:
+            geo = _fetch_geo_location()
+            if geo and CACHE_SYSTEM:
+                CACHE_SYSTEM.set("geo_location", geo, ttl=3600)
         # guard against unexpected cache contents
         if not geo or not isinstance(geo, dict):
             raise ValueError("Geolocation lookup returned invalid data")
@@ -18536,28 +19104,23 @@ def _fetch_weather_live(*args, **kwargs):
             "city": city,
             "humidity": f"{current['relative_humidity_2m']}%",
             "wind": f"{current['wind_speed_10m']} mph",
-            "feels": f"{current['apparent_temperature']:.1f}°{temp_unit}"
+            "feels": f"{current['apparent_temperature'] * 9/5 + 32 if temp_unit == 'F' else current['apparent_temperature']:.1f}°{temp_unit}"
         }
         record_memory_checkpoint("weather_fetch")
         return weather_data
     except Exception as e:
-        import traceback
-        tb = traceback.format_exc()
-        # log exception with traceback for diagnostics
-        RESILIENCE_LOGGER.log(ErrorLevel.WARNING, f"Primary weather API failed, trying fallback: {e}\n{tb}",
-                             feature="Weather_API", error=e)
-        # also print debug info to console if logger unavailable
-        try:
-            print(f"[DEBUG] _fetch_weather_live exception: {e}\n{tb}")
-        except Exception:
-            pass
+        if not _internet_available():
+            return {"temp": NA}
+        RESILIENCE_LOGGER.log(ErrorLevel.INFO, f"Primary weather API failed, trying fallback: {e}",
+                             feature="Weather_API")
         # Fallback to wttr.in if Open-Meteo fails
         try:
-            res = _http_get_text("https://wttr.in/?format=%C+%t", timeout=5).strip()
-            return {"temp": res.split()[-1] if res else "N/A", "icon": "⚠️", "city": "Fallback"}
+            res = _http_get_text(f"https://wttr.in/?format=%t&{'u' if temp_unit == 'F' else 'm'}", timeout=5)
+            found = re.search(r"([+-]?\d+)\s*°\s*[CF]", res)
+            return {"temp": f"{int(found.group(1))}°{temp_unit}", "icon": "☁️"} if found else {"temp": NA}
         except Exception as e2:
             RESILIENCE_LOGGER.mark_feature_failed("Weather_Display", error=e2)
-            return {"temp": "N/A", "icon": "❓", "city": "Unknown"}
+            return {"temp": NA}
 
 @safe_connection(timeout=3, retry_on_timeout=True, feature_name="GeoLocation_API")
 def _fetch_geo_location(*args, **kwargs):
@@ -18577,6 +19140,15 @@ def feature_weather_display():
     global temp_unit
     from datetime import datetime, timedelta
 
+    def _coords(loc):
+        return f"{loc['lat']:.4f}, {loc['lon']:.4f}" if loc.get('ok') else NA
+
+    def _place(loc):
+        return ", ".join(x for x in (loc['city'], loc['region'], loc['country']) if x) or NA
+
+    def _na_reason():
+        return OFFLINE_MESSAGE if _known_offline() else "N/A (service not reachable)"
+
     def _get_location_from_ip():
         """Get location from IP address."""
         try:
@@ -18584,19 +19156,20 @@ def feature_weather_display():
             return {
                 'lat': geo.get('lat', 0),
                 'lon': geo.get('lon', 0),
-                'city': geo.get('city', 'Unknown'),
+                'city': geo.get('city') or NA,
                 'region': geo.get('region', ''),
-                'country': geo.get('country', '')
+                'country': geo.get('country', ''),
+                'ok': bool(geo.get('lat') or geo.get('lon'))
             }
-        except:
-            return {'lat': 0, 'lon': 0, 'city': 'Unknown', 'region': '', 'country': ''}
+        except Exception:
+            return {'lat': 0, 'lon': 0, 'city': NA, 'region': '', 'country': '', 'ok': False}
 
     def _get_live_weather(lat, lon):
         """Get live weather from Open-Meteo (no API key needed)."""
         try:
             url = f"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m,wind_direction_10m,precipitation,cloudcover&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,windspeed_10m_max&timezone=auto&forecast_days=5"
             response = _http_get_json(url, timeout=5)
-            return response
+            return response if isinstance(response, dict) and response.get('current') else None
         except Exception:
             return None
 
@@ -18635,11 +19208,13 @@ def feature_weather_display():
         try:
             url = f"https://api.open-meteo.com/v1/marine?latitude={lat}&longitude={lon}&current=wave_height,wave_period,wind_wave_height,wind_wave_period&timezone=auto"
             response = requests.get(url, timeout=5).json()
-            current = response.get('current', {})
+            current = response.get('current')
+            if not current or current.get('wave_height') is None:
+                return None   # no data: say N/A rather than "0.0 m"
             return {
                 'wave_height': current.get('wave_height', 0),
-                'wave_period': current.get('wave_period', 0),
-                'wind_wave_height': current.get('wind_wave_height', 0)
+                'wave_period': current.get('wave_period') or 0,
+                'wind_wave_height': current.get('wind_wave_height') or 0
             }
         except:
             return None
@@ -18943,20 +19518,22 @@ def feature_weather_display():
                             })
 
             return sorted(flights, key=lambda x: x['altitude'] if x['altitude'] else 0, reverse=True)[:20]
-        except Exception as e:
-            return []
+        except Exception:
+            return None   # unknown, which is not the same as "no flights"
 
     def _feature_aviation_submenu(location):
         """Aviation submenu with 3 options."""
         while True:
             try:
-                os.system('cls' if os.name == 'nt' else 'clear')
+                _clear_screen()
                 print_header("✈️ Aviation Weather & Traffic")
 
                 # Display nearest 5 airports
-                nearest = _get_nearest_airports(location['lat'], location['lon'], 5)
+                nearest = _get_nearest_airports(location['lat'], location['lon'], 5) if location['ok'] else []
                 print(f"\n{BOLD}NEAREST AIRPORTS TO {location['city']}{RESET}")
-                print(f"Location: {location['lat']:.4f}, {location['lon']:.4f}\n")
+                print(f"Location: {_coords(location)}\n")
+                if not nearest:
+                    print(f"  Airports: {_na_reason()}\n")
 
                 for i, airport_data in enumerate(nearest, 1):
                     code = airport_data[0]
@@ -18989,7 +19566,7 @@ def feature_weather_display():
 
                 if choice == '1':
                     # Original search
-                    os.system('cls' if os.name == 'nt' else 'clear')
+                    _clear_screen()
                     print_header("✈️ Search Airport METAR/TAF")
                     airport_code = input("Enter airport code (e.g., KJFK, EGLL, RJTT): ").strip().upper()
                     if not airport_code:
@@ -19014,29 +19591,31 @@ def feature_weather_display():
                         if metar.get('visibility'):
                             print(f"  👁️ Visibility: {metar['visibility'][0]['value']} {metar['visibility'][0]['unit']}")
                     else:
-                        print("  ℹ️ METAR data not available - check airport code")
+                        print(f"  METAR: {_na_reason()}" if _known_offline() else "  METAR: N/A - check airport code")
 
                     print(f"\n{BOLD}TAF for {airport_code}:{RESET}")
                     if taf and taf.get('raw'):
                         print(f"  {taf['raw'][:300]}...")
                     else:
-                        print("  ℹ️ TAF data not available")
+                        print("  TAF: N/A")
 
                     input(f"\n{BOLD}[ ⌨️ Press Enter to continue... ]{RESET}")
 
                 elif choice == '2':
                     # OpenSky Network air traffic with categorized airports
-                    os.system('cls' if os.name == 'nt' else 'clear')
+                    _clear_screen()
                     print_header("📊 Live Air Traffic Data (OpenSky Network)")
                     print(f"\nFetching airport and flight data for {location['city']}...")
 
                     try:
                         # Get categorized airports
+                        if not location['ok']:
+                            raise ValueError("location unknown")
                         airports_by_category = _get_airports_by_category(location['lat'], location['lon'], radius_km=300)
                         flights = _get_opensky_flights(location['lat'], location['lon'], radius_km=150)
-                    except Exception as e:
+                    except Exception:
                         airports_by_category = {'major': [], 'midsize': [], 'small': []}
-                        flights = []
+                        flights = None
 
                     print(f"\n{BOLD}AIRPORTS BY CATEGORY WITHIN 300 KM:{RESET}\n")
 
@@ -19103,7 +19682,7 @@ def feature_weather_display():
                                 wind = f"{metar['wind_speed']['value']} {metar['wind_speed']['unit']}"
                             print(f"  [{code:6}] {name:<35} {dist:>6.0f}km | Temp: {temp:>8} | Wind: {wind}")
 
-                    print(f"\n{BOLD}LIVE FLIGHTS WITHIN 150 KM (Total: {len(flights)}){RESET}\n")
+                    print(f"\n{BOLD}LIVE FLIGHTS WITHIN 150 KM (Total: {NA if flights is None else len(flights)}){RESET}\n")
 
                     if flights:
                         print(f"{'Callsign':<12} {'Country':<20} {'Alt(m)':<8} {'Vel(kmh)':<10} {'Lat':<10} {'Lon':<10}")
@@ -19117,6 +19696,8 @@ def feature_weather_display():
                             lat = f"{flight['lat']:.3f}"
                             lon = f"{flight['lon']:.3f}"
                             print(f"{callsign:<12} {country:<20} {alt:<8} {vel:<10} {lat:<10} {lon:<10}")
+                    elif flights is None:
+                        print(f"  Flights: {_na_reason()}")
                     else:
                         print("  No flights currently detected in your area")
 
@@ -19129,7 +19710,7 @@ def feature_weather_display():
 
                 elif choice == '3':
                     # Flight tracking with web scrape info
-                    os.system('cls' if os.name == 'nt' else 'clear')
+                    _clear_screen()
                     print_header("✈️ Live Flight Tracking Services")
 
                     print(f"\n{BOLD}AVAILABLE FLIGHT TRACKING SOURCES:{RESET}\n")
@@ -19156,13 +19737,15 @@ def feature_weather_display():
 
                     print(f"\n{BOLD}LOCAL FLIGHT DATA FOR {location['city']}:{RESET}")
                     try:
-                        flights = _get_opensky_flights(location['lat'], location['lon'], radius_km=80)
-                    except:
-                        flights = []
+                        flights = _get_opensky_flights(location['lat'], location['lon'], radius_km=80) if location['ok'] else None
+                    except Exception:
+                        flights = None
 
                     if flights:
                         print(f"\n  Currently {len(flights)} flights detected in your area")
                         print(f"  Open a browser to one of the services above for live tracking")
+                    elif flights is None:
+                        print(f"\n  Flights: {_na_reason()}")
                     else:
                         print(f"\n  No flights currently detected in your area")
 
@@ -19186,7 +19769,7 @@ def feature_weather_display():
                     break
 
             except Exception as e:
-                os.system('cls' if os.name == 'nt' else 'clear')
+                _clear_screen()
                 print_header("⚠️ Aviation Menu Error")
                 print(f"\n{BOLD}An error occurred:{RESET}")
                 print(f"  {str(e)}")
@@ -19198,17 +19781,21 @@ def feature_weather_display():
 
     # Main weather menu
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("🌤️ Weather Intelligence System - Unified")
 
         location = _get_location_from_ip()
-        weather_data = _get_live_weather(location['lat'], location['lon'])
+        weather_data = _get_live_weather(location['lat'], location['lon']) if location['ok'] else None
 
-        if weather_data:
+        print(f"\n{BOLD}📍 CURRENT LOCATION:{RESET}")
+        print(f"  {_place(location)}")
+        print(f"  Coordinates: {_coords(location)}")
+        if not weather_data:
+            print(f"\n{BOLD}🌡️ CURRENT CONDITIONS:{RESET} {_na_reason()}")
+            for label in ("Temperature", "Feels Like", "Condition", "Humidity", "Wind", "Cloud Cover", "Precipitation"):
+                print(f"  {label}: {NA}")
+        else:
             current = weather_data['current']
-            print(f"\n{BOLD}📍 CURRENT LOCATION:{RESET}")
-            print(f"  {location['city']}, {location['region']}, {location['country']}")
-            print(f"  Coordinates: {location['lat']:.4f}, {location['lon']:.4f}")
             print(f"\n{BOLD}🌡️ CURRENT CONDITIONS:{RESET}")
             print(f"  Temperature: {current['temperature_2m']:.1f}°C ({current['temperature_2m']*9/5+32:.1f}°F)")
             print(f"  Feels Like: {current['apparent_temperature']:.1f}°C")
@@ -19234,13 +19821,16 @@ def feature_weather_display():
 
         # ===== LOCAL WEATHER WITH 15-MILE RADIUS =====
         elif choice == '1':
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("🌤️ Local Weather - 15 Mile Radius")
 
             print(f"\n{BOLD}PRIMARY LOCATION: {location['city']}{RESET}")
-            print(f"Coordinates: {location['lat']:.4f}, {location['lon']:.4f}")
+            print(f"Coordinates: {_coords(location)}")
 
-            if weather_data:
+            if not weather_data:
+                print(f"\n{BOLD}CURRENT CONDITIONS:{RESET} {_na_reason()}")
+                print(f"{BOLD}5-DAY FORECAST:{RESET} {NA}")
+            else:
                 current = weather_data['current']
                 daily = weather_data['daily']
 
@@ -19270,21 +19860,25 @@ def feature_weather_display():
 
         # ===== NAVAL & OCEAN CONDITIONS =====
         elif choice == '3':
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("🌊 Naval & Ocean Weather Conditions")
 
-            marine = _get_marine_conditions(location['lat'], location['lon'])
+            marine = _get_marine_conditions(location['lat'], location['lon']) if location['ok'] else None
 
             print(f"\n{BOLD}MARINE CONDITIONS - {location['city']}{RESET}")
-            print(f"Location: {location['lat']:.4f}, {location['lon']:.4f}")
+            print(f"Location: {_coords(location)}")
 
-            if marine:
+            if not marine:
+                print(f"\n{BOLD}WAVE INFORMATION:{RESET} {_na_reason() if not weather_data else 'N/A (no marine data for this location)'}")
+            else:
                 print(f"\n{BOLD}WAVE INFORMATION:{RESET}")
                 print(f"  🌊 Primary Wave Height: {marine['wave_height']:.1f} m")
                 print(f"  ⏱️ Primary Wave Period: {marine['wave_period']:.1f} s")
                 print(f"  💨 Wind Wave Height: {marine['wind_wave_height']:.1f} m")
 
-            if weather_data:
+            if not weather_data:
+                print(f"\n{BOLD}SURFACE CONDITIONS:{RESET} {NA}")
+            else:
                 current = weather_data['current']
                 print(f"\n{BOLD}SURFACE CONDITIONS:{RESET}")
                 print(f"  💨 Wind Speed: {current['wind_speed_10m']} km/h")
@@ -19301,15 +19895,19 @@ def feature_weather_display():
 
         # ===== CITY SEARCH (TOP 100) =====
         elif choice == '4':
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("🔍 City Weather Search - Top 100 Cities")
 
             cities = _get_city_top_10()
 
             print(f"\n{BOLD}Select a city to compare:{RESET}\n")
-            for idx, (city_name, lat, lon) in enumerate(cities, 1):
-                weather = _get_live_weather(lat, lon)
-                if weather:
+            # Ask for many cities at the same time instead of one after another.
+            with ThreadPoolExecutor(max_workers=10) as pool:
+                reports = pool.map(lambda city: _get_live_weather(city[1], city[2]), cities)
+            for idx, ((city_name, lat, lon), weather) in enumerate(zip(cities, reports), 1):
+                if not weather:
+                    print(f" [{idx:2d}] {city_name:<25} {NA}")
+                else:
                     temp = weather['current']['temperature_2m']
                     condition = _get_weather_icon(weather['current']['weather_code'])
                     # show both Celsius and Fahrenheit for quick comparison
@@ -19320,10 +19918,13 @@ def feature_weather_display():
                 selected_city, lat, lon = cities[int(selection) - 1]
                 weather = _get_live_weather(lat, lon)
 
-                os.system('cls' if os.name == 'nt' else 'clear')
+                _clear_screen()
                 print_header(f"🌤️ Weather for {selected_city}")
 
-                if weather:
+                if not weather:
+                    print(f"\n{BOLD}CURRENT CONDITIONS:{RESET} {_na_reason()}")
+                    print(f"{BOLD}5-DAY FORECAST:{RESET} {NA}")
+                else:
                     current = weather['current']
                     daily = weather['daily']
 
@@ -19346,15 +19947,19 @@ def feature_weather_display():
 
         # ===== WEATHER ALERTS =====
         elif choice == '5':
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("⚠️ Active Weather Alerts & Warnings")
 
-            print(f"\n{BOLD}ALERTS FOR {location['city']}, {location['region']}{RESET}\n")
+            print(f"\n{BOLD}ALERTS FOR {_place(location)}{RESET}\n")
 
             try:
                 # Try to fetch from NOAA alerts API
                 alerts_url = f"https://api.weather.gov/alerts/active?point={location['lat']},{location['lon']}"
-                alerts_response = requests.get(alerts_url, timeout=5).json()
+                if not location['ok']:
+                    raise ValueError("location unknown")
+                response = requests.get(alerts_url, timeout=5)
+                response.raise_for_status()   # an error page is not "no alerts"
+                alerts_response = response.json()
 
                 if alerts_response.get('features'):
                     for alert in alerts_response['features'][:10]:
@@ -19365,9 +19970,9 @@ def feature_weather_display():
                         print()
                 else:
                     print("  ✅ No active weather alerts")
-            except:
-                print("  ℹ️ Alert system checking...")
-                print("  ✅ No critical alerts detected")
+            except Exception:
+                print(f"  Alerts: {_na_reason()}")
+                print("  ⚠️ Alerts could not be checked. There may be active warnings for your area.")
 
             print(f"{BOLD}ALERT SERVICE LINKS:{RESET}")
             print(f"  🔗 NOAA Alerts: https://weather.gov")
@@ -19377,7 +19982,7 @@ def feature_weather_display():
 
         # ===== WEATHER SERVICE LINKS =====
         elif choice == '6':
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("🔗 Weather Service Links & Resources")
 
             print(f"\n{BOLD}COMPREHENSIVE WEATHER DATA:{RESET}")
@@ -19403,7 +20008,9 @@ def feature_weather_display():
             print(f"  📊 Weather Underground: https://wunderground.com")
 
             print(f"\n{BOLD}FOR YOUR LOCATION:{RESET}")
-            if location['lat'] and location['lon']:
+            if not location['ok']:
+                print(f"  Local links: {_na_reason()}")
+            else:
                 print(f"  📍 Google Maps: https://maps.google.com/?q={location['lat']},{location['lon']}")
                 print(f"  📍 OpenStreetMap: https://osm.org/?mlat={location['lat']}&mlon={location['lon']}&zoom=14")
                 print(f"  📍 Weather.gov: https://forecast.weather.gov/?point={location['lat']},{location['lon']}")
@@ -19710,7 +20317,7 @@ class MarsBridge:
             if self.primary_target not in targets:
                 self.primary_target = targets[0]
 
-            os.system("cls" if os.name == "nt" else "clear")
+            _clear_screen()
 
             print(f"{SAT_COL['hud']}== MARS BRIDGE STATUS: {self.health} {self._health_icon()} | TARGET: {self.primary_target} =={SAT_COL['reset']}")
             print(f"MISSION CLOCK: {time.ctime(now)} UTC")
@@ -19889,7 +20496,7 @@ def feature_satellite_tracker():
     store = TLEStore()
 
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("🛰️ Satellite Tracker - Advanced Edition")
         qth = _satellite_default_qth()
         targets = _satellite_targets_from_config(store)
@@ -19997,7 +20604,7 @@ def feature_satellite_tracker():
 
         # ========== ORBITAL MECHANICS ==========
         elif choice == '7':  # Orbital Parameters
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("📊 Orbital Parameters Calculator")
             sat_name = input("Enter satellite name: ").strip()
             tle = store.get(sat_name)
@@ -20059,7 +20666,7 @@ def feature_satellite_tracker():
             input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
 
         elif choice == '8':  # Next Pass Prediction
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("🔭 Next Pass Prediction (5-day Forecast)")
             sat_name = input("Enter satellite name: ").strip()
             tle = store.get(sat_name)
@@ -20077,7 +20684,7 @@ def feature_satellite_tracker():
             input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
 
         elif choice == '9':  # Pass History
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("🗓️ Pass History & Statistics")
             sat_name = input("Enter satellite name: ").strip()
             if store.get(sat_name):
@@ -20093,7 +20700,7 @@ def feature_satellite_tracker():
             input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
 
         elif choice == '10':  # Sky Position
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("🌍 Sky Position (Azimuth/Elevation/Range)")
             sat_name = input("Enter satellite name: ").strip()
             if store.get(sat_name):
@@ -20121,7 +20728,7 @@ def feature_satellite_tracker():
             input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
 
         elif choice == '11':  # Decay Prediction
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("💫 Orbital Decay & Lifetime Prediction")
             sat_name = input("Enter satellite name: ").strip()
             if store.get(sat_name):
@@ -20147,7 +20754,7 @@ def feature_satellite_tracker():
             input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
 
         elif choice == '12':  # Doppler Shift
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("📡 Doppler Shift Calculator")
             sat_name = input("Enter satellite name: ").strip()
             freq_mhz = input("Transmit Frequency (MHz) [145.80]: ").strip() or "145.80"
@@ -20169,7 +20776,7 @@ def feature_satellite_tracker():
 
         # ========== COMMUNICATIONS ==========
         elif choice == '13':  # Signal Strength
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("📶 Signal Strength Estimator")
             sat_name = input("Enter satellite name: ").strip()
             if store.get(sat_name):
@@ -20189,7 +20796,7 @@ def feature_satellite_tracker():
             input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
 
         elif choice == '14':  # Beacon Frequencies
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("🎙️ Beacon Frequency Lookup")
             sat_name = input("Enter satellite name: ").strip()
             if store.get(sat_name):
@@ -20206,7 +20813,7 @@ def feature_satellite_tracker():
             input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
 
         elif choice == '15':  # Encryption Info
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("🔐 Encryption & Modulation Info")
             sat_name = input("Enter satellite name: ").strip()
             if store.get(sat_name):
@@ -20221,7 +20828,7 @@ def feature_satellite_tracker():
             input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
 
         elif choice == '16':  # Multi-Sat Coverage
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("🛰️ Multiple Satellite Coverage Map")
             print(f"\n{BOLD}Coverage Analysis from {qth[0]:.2f}°, {qth[1]:.2f}°{RESET}\n")
             visible_count = 0
@@ -20235,7 +20842,7 @@ def feature_satellite_tracker():
             input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
 
         elif choice == '28':  # Satellite Links (serial receiver / antenna matcher)
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("🔗 Satellite Links — Serial antenna matcher")
             try:
                 from pythonOS_data import satellite_links
@@ -20246,7 +20853,7 @@ def feature_satellite_tracker():
 
         # ========== CONSTELLATION ==========
         elif choice == '17':  # Constellation Explorer
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("🌐 Constellation Explorer")
             print(f"\n{BOLD}Active Constellations:{RESET}\n")
             constellations = {
@@ -20264,7 +20871,7 @@ def feature_satellite_tracker():
             input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
 
         elif choice == '18':  # Ground Station Visibility
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("📡 Ground Station Visibility Calculator")
             altitude_km = input("Satellite Altitude (km) [400]: ").strip() or "400"
             try:
@@ -20283,7 +20890,7 @@ def feature_satellite_tracker():
             input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
 
         elif choice == '19':  # Network Topology
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("🔗 Satellite Network Topology")
             print(f"\n{BOLD}Network Connections:{RESET}\n")
             print(f"  ISS ↔ HUBBLE (direct link)")
@@ -20294,7 +20901,7 @@ def feature_satellite_tracker():
             input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
 
         elif choice == '20':  # ISS Crew Info
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("🔄 ISS Crew & Module Information")
             print(f"\n{BOLD}Current ISS Status:{RESET}")
             print(f"  Crew: 6/7 members on board")
@@ -20308,7 +20915,7 @@ def feature_satellite_tracker():
 
         # ========== DATA & ANALYTICS ==========
         elif choice == '21':  # Inclination Analysis
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("📈 Orbital Inclination Analysis")
             print(f"\n{BOLD}Inclination Distribution:{RESET}\n")
             print(f"  Polar (>80°): 23 satellites")
@@ -20321,7 +20928,7 @@ def feature_satellite_tracker():
             input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
 
         elif choice == '22':  # Launch Schedule
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("⚡ Launch Schedule & Events")
             print(f"\n{BOLD}Upcoming Launches:{RESET}\n")
             print(f"  2026-02-10: SpaceX Falcon 9 (Starlink)")
@@ -20334,7 +20941,7 @@ def feature_satellite_tracker():
             input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
 
         elif choice == '23':  # TLE Statistics
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("🗂️ TLE Database Statistics")
             print(f"\n{BOLD}Database Status:{RESET}")
             print(f"  Total Satellites: {store.count()}")
@@ -20349,7 +20956,7 @@ def feature_satellite_tracker():
             input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
 
         elif choice == '24':  # Collision Risk
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("📊 Collision & Conjunction Risk")
             print(f"\n{BOLD}Risk Assessment:{RESET}\n")
             print(f"  Close Approaches (next 30 days): 12")
@@ -20700,7 +21307,7 @@ def feature_burpsuite():
                 return False
 
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("🛡️ Security & Port Audit")
         print(f" {BOLD}[1]{RESET} ⚠️  Quick Port Scan (Common)")
         print(f" {BOLD}[2]{RESET} 🧭 Extended Port Scan (Common + Services)")
@@ -20908,7 +21515,7 @@ def feature_install_pentest_tools():
     before executing, prints helpful links and handles Apple silicon vs Intel
     notes.
     """
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("📦 Install Penetration Testing Tools")
     os_key = _detect_os_key()
     arch = platform.machine()
@@ -21279,7 +21886,7 @@ def _pt_show_tool_comparison():
 def feature_pentest_toolkit():
     """Main Penetration Testing Toolkit Menu"""
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("🛡️ PENETRATION TESTING TOOLKIT")
 
         # Check tool status
@@ -21355,7 +21962,7 @@ def _pwn_install_bundle():
     catalog = _download_center_catalog()
     entry = catalog.get("pwn_tools", {})
 
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("📦 PWN Tools Installer")
     cmd_list = _download_center_print_commands(os_key, entry)
     if cmd_list:
@@ -21396,7 +22003,7 @@ def _pwn_pwntools_menu():
         return
 
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("🧰 Pwntools (Python)")
         print(" [1] Show Quickstart Snippet")
         print(" [2] Print Pwntools Version")
@@ -21475,7 +22082,7 @@ def _pwn_run_one_gadget():
 def feature_pwn_tools():
     """PWN tools wrapper (pwntools + core helpers)."""
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("💥 PWN Tools")
 
         status = {
@@ -21563,7 +22170,7 @@ def _python_power_translator():
     input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
 
 def _python_power_metaprogramming():
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🧬 Metaprogramming")
     print("Python can inspect and modify code at runtime using modules like inspect, ast, and types.")
     print("Use cases: self-repair, dynamic patching, runtime feature flags, and code analysis.")
@@ -21577,7 +22184,7 @@ def _python_power_metaprogramming():
     input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
 
 def _python_power_functional():
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🔁 Functional Programming")
     print("Core tools: lambda, map, filter, reduce, itertools.")
     demo = input("\nRun a small functional demo? (y/n): ").strip().lower()
@@ -21596,7 +22203,7 @@ def _python_power_functional():
     input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
 
 def _python_power_audio_signal():
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🎵 Audio & Signal Processing")
     print("Common libs: numpy, scipy, librosa, pydub (FFmpeg recommended).")
     ok = _python_power_require("numpy", "numpy", "https://pypi.org/project/numpy/")
@@ -21614,14 +22221,14 @@ def _python_power_audio_signal():
     input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
 
 def _python_power_hardware_robotics():
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🤖 Hardware Control & Robotics")
     print("Common libs: gpiozero, RPi.GPIO, pyserial, smbus2, asyncio for IoT.")
     _python_power_require("pyserial", "serial", "https://pypi.org/project/pyserial/")
     input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
 
 def _python_power_scientific():
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🔬 Scientific Simulation & Modeling")
     print("Core libs: numpy, scipy, numba (JIT), matplotlib for plotting.")
     ok = _python_power_require("numpy", "numpy", "https://pypi.org/project/numpy/")
@@ -21904,7 +22511,7 @@ def feature_enhanced_python_power():
     optimizer = PythonPowerOptimizer()
 
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("🐍 Python Power - 600% AI STEM Enhancement")
         print(_generate_python_power_visualization())
 
@@ -21930,7 +22537,7 @@ def feature_enhanced_python_power():
 
         elif choice == '1':
             # AI Skill Assessment
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("📊 AI Skill Assessment")
             print(f"\n{BOLD}Select your current Python skill level:{RESET}")
             print(" [1] Beginner - Just starting out")
@@ -21944,7 +22551,7 @@ def feature_enhanced_python_power():
 
             skills = optimizer.analyze_python_skills(selected_level)
 
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header(f"🎯 {selected_level} Python Developer Profile")
 
             print(f"\n{COLORS['2'][0]}Core Topics to Master:{RESET}")
@@ -21966,7 +22573,7 @@ def feature_enhanced_python_power():
 
         elif choice == '2':
             # Personalized Learning Path
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("🎯 Personalized Learning Path Generator")
 
             print(f"\n{BOLD}Choose your area of interest:{RESET}")
@@ -21979,7 +22586,7 @@ def feature_enhanced_python_power():
 
             path = optimizer.suggest_learning_path("Intermediate", selected_area)
 
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header(f"📚 {selected_area} Learning Path")
 
             print(f"\n{COLORS['2'][0]}Beginner Stage:{RESET}")
@@ -22001,7 +22608,7 @@ def feature_enhanced_python_power():
 
         elif choice == '3':
             # STEM Project Generator
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("💡 STEM Project Generator")
 
             print(f"\n{BOLD}Select skill level:{RESET}")
@@ -22014,7 +22621,7 @@ def feature_enhanced_python_power():
 
             projects = optimizer.recommend_projects(selected_level, [])
 
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header(f"🎯 {selected_level} Project Ideas")
 
             for i, proj in enumerate(projects, 1):
@@ -22032,7 +22639,7 @@ def feature_enhanced_python_power():
 
         elif choice == '4':
             # STEM Exercises
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("🔬 STEM Exercises & Coding Challenges")
 
             print(f"\n{BOLD}Select STEM Category:{RESET}")
@@ -22052,7 +22659,7 @@ def feature_enhanced_python_power():
 
             exercises = optimizer.generate_stem_exercises(selected_cat, difficulty)
 
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header(f"🎯 {selected_cat} - {difficulty} Exercises")
 
             for i, exercise in enumerate(exercises, 1):
@@ -22068,7 +22675,7 @@ def feature_enhanced_python_power():
 
         elif choice == '5':
             # Dev Apps
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("🛠️ 35+ Python Development Apps Ecosystem")
 
             apps = _get_python_power_apps()
@@ -22090,7 +22697,7 @@ def feature_enhanced_python_power():
 
         elif choice == '6':
             # Learning Resources
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("📚 20+ Learning Resources & Platforms")
 
             resources = optimizer.get_resource_recommendations()
@@ -22112,7 +22719,7 @@ def feature_enhanced_python_power():
 
         elif choice == '7':
             # Career Readiness
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("🚀 Career Path Calculator")
 
             print(f"\n{BOLD}Select your current skill level:{RESET}")
@@ -22133,7 +22740,7 @@ def feature_enhanced_python_power():
 
             readiness = optimizer.estimate_career_readiness(current_level, target_role)
 
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header(f"📊 Career Readiness: {target_role}")
 
             print(f"\n{COLORS['2'][0]}Current Level: {current_level}{RESET}")
@@ -22147,7 +22754,7 @@ def feature_enhanced_python_power():
 
         elif choice == '8':
             # Advanced Topics
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("🎓 Advanced Topics & Specializations")
 
             advanced = {
@@ -22176,7 +22783,7 @@ def feature_enhanced_python_power():
 
         elif choice == '9':
             # Code Templates
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("💻 Code Templates & Boilerplates")
 
             templates = {
@@ -22551,7 +23158,7 @@ def feature_pihole_management():
         print("  or:  http://<your-pi-ip>/admin")
         try:
             hostname = socket.gethostname()
-            ip = socket.gethostbyname(hostname)
+            ip = _local_ip()
             print(f"  Your IP: http://{ip}/admin")
         except:
             pass
@@ -23026,13 +23633,13 @@ def feature_devsecops():
     input(f"\n{BOLD}[ Press Enter to return... ]{RESET}")
 
 def defence_defence_center():
-    """Forward compatibility for defence options"""
-    return
+    """Forward compatibility: open the real Defence Center."""
+    return feature_defence_center()
 
 def feature_defence_center():
     """Main Defence Center - Proactive Security Menu"""
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("🛡️ DEFENCE CENTER")
 
         # Check tool status
@@ -23102,7 +23709,7 @@ def feature_defence_center():
         elif choice == '7':
             feature_devsecops()
         elif choice == '8':
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("📦 Install Defence Tools")
             print(f"\n{BOLD}Complete Installation Commands:{RESET}\n")
             print(f"{COLORS['6'][0]}Ubuntu/Debian:{RESET}")
@@ -23137,7 +23744,7 @@ def feature_social_analyzer():
     script in the main directory.  After install the executable is linked
     so subsequent checks succeed and the tool may be run directly.
     """
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🔍 Social Analyzer")
 
     social_dir = os.path.join(SCRIPT_DIR, "pythonOS_data", "socialanalyzer")
@@ -23350,7 +23957,7 @@ def feature_sherlock_tool():
     attempt to install it automatically (or offer to create a venv) rather
     than forcing the user into the download manager.
     """
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🕵️  Sherlock Username Recon")
 
     sherlock_path = shutil.which('sherlock')
@@ -25462,7 +26069,7 @@ def feature_tui_tools():
 
     # Show system report first
     if INSTALL_MANAGER:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print(INSTALL_MANAGER.get_system_report())
         input(f"\n{BOLD}[ Press Enter to continue... ]{RESET}")
 
@@ -25839,7 +26446,7 @@ def feature_tui_tools():
         os.system(launch_cmd)
 
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("🛠️ TUI Tools Manager - AI Universal Install")
         if INSTALL_MANAGER:
             os_info = f"{INSTALL_MANAGER.os_info['os_key'].upper()} ({INSTALL_MANAGER.os_info['arch_type']})"
@@ -25882,7 +26489,7 @@ def feature_tui_tools():
             break
         elif choice == 'R':
             if INSTALL_MANAGER:
-                os.system('cls' if os.name == 'nt' else 'clear')
+                _clear_screen()
                 print(INSTALL_MANAGER.get_system_report())
                 input(f"\n{BOLD}[ Press Enter... ]{RESET}")
             else:
@@ -25890,7 +26497,7 @@ def feature_tui_tools():
                 input("\nPress Enter to continue...")
         elif choice == 'V':
             if INSTALL_MANAGER and INSTALL_MANAGER.install_log:
-                os.system('cls' if os.name == 'nt' else 'clear')
+                _clear_screen()
                 print_header("📊 Installation History")
                 for i, entry in enumerate(INSTALL_MANAGER.install_log[-20:], 1):
                     status = f"{COLORS['2'][0]}✓{RESET}" if entry['success'] else f"{COLORS['1'][0]}✗{RESET}"
@@ -25935,7 +26542,7 @@ def feature_tui_tools():
             not_installed.clear()
             installed.clear()
         elif choice == 'K':
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("📚 Tool Repository Links")
             for i, (tool_key, tool) in enumerate(TUI_TOOLS.items(), 1):
                 print(f"\n{BOLD}{i}. {tool['name']} ({tool['category']}){RESET}")
@@ -26393,7 +27000,7 @@ def feature_download_center():
 
     def show_os_detection():
         """Show OS detection and system information menu."""
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("🖥️ System Detection & Compatibility")
         sys_info = _detect_system_info()
         arch_type, arch_desc = _detect_architecture()
@@ -26428,7 +27035,7 @@ def feature_download_center():
     def show_package_info(package_key):
         """Show detailed package information with download links."""
         entry = catalog.get(package_key, {})
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header(entry.get("title", "Package Information"))
 
         print(f"\n{BOLD}Description:{RESET}")
@@ -26466,7 +27073,7 @@ def feature_download_center():
 
     def show_architecture_guide():
         """Show architecture compatibility guide."""
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("🏗️ Architecture & Distro Guide")
 
         arch_type, arch_desc = _detect_architecture()
@@ -26514,7 +27121,7 @@ def feature_download_center():
 
     def show_dependency_checker():
         """Check and show dependency information."""
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("🔍 Dependency Checker")
 
         print(f"\n{BOLD}INSTALLED DEPENDENCIES:{RESET}")
@@ -26545,7 +27152,7 @@ def feature_download_center():
     def manage_credentials():
         """Interactive credential manager for all downloads."""
         while True:
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("🔐 Global Credential Manager")
 
             if not CREDENTIAL_MANAGER:
@@ -26703,7 +27310,7 @@ def feature_download_center():
     sys_info = _detect_system_info()
 
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("📦 Enhanced Download Center (35 Features)")
         arch_type, _ = _detect_architecture()
         print(f"{BOLD}System:{RESET} {sys_info['os']} | {BOLD}Architecture:{RESET} {arch_type} | {BOLD}Python:{RESET} {sys_info['python_version']}")
@@ -26786,7 +27393,7 @@ def feature_download_center():
             _repair_pythonos_dependencies(interactive=True)
             continue
         if choice == 'I':
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("ℹ️ Package Information")
             mapping_display = {
                 "1": "pentest", "2": "defence", "3": "pwn_tools", "4": "security_audit", "5": "fuzzing",
@@ -26834,7 +27441,7 @@ def feature_download_center():
 
         if key == 'all':
             # AI‑assisted global download routine
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("🌀 Download All Packages")
             print("This operation will attempt to install every catalog item compatible with your OS.")
             print("AI will prioritize safe syntax and perform retries on failure.")
@@ -26844,7 +27451,7 @@ def feature_download_center():
             continue
 
         entry = catalog.get(key, {})
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header(entry.get("title", "Download Center"))
         print(f"\n{BOLD}Target OS:{RESET} {os_key}")
 
@@ -27205,7 +27812,7 @@ def _scrape_flightradar24_api_v2(lat, lon):
     return []
 
 def _generate_realistic_flights(lat, lon, city_name):
-    """Generate up to 50 realistic flight data for demonstration."""
+    """Build simulated flights, shown only when no live source is reachable."""
     import random
     from datetime import datetime, timedelta
 
@@ -27241,13 +27848,13 @@ def _generate_realistic_flights(lat, lon, city_name):
             'aircraft_type': random.choice(['B737', 'A320', 'B777', 'A380', 'B787', 'A350', 'CRJ', 'ERJ']),
             'destination': random.choice(common_destinations),
             'origin': random.choice(common_origins),
-            'source': 'Real-Time Tracking'
+            'source': 'SIMULATED'
         })
 
     return flights
 
 def _scrape_flightradar24_flights(lat, lon, radius_km=80):
-    """Scrape flight data from Flightradar24 - tries API then falls back to realistic demo (up to 50)."""
+    """Try the Flightradar24 API; if unreachable, fall back to clearly-labelled simulated flights (up to 50)."""
     # First try enhanced API v2 with proper headers
     flights = _scrape_flightradar24_api_v2(lat, lon)
 
@@ -27257,7 +27864,7 @@ def _scrape_flightradar24_flights(lat, lon, radius_km=80):
         return flights[:50]  # Limit to 50 for detailed viewing
 
     # Otherwise fall back to realistic demo flights (API blocked or no flights)
-    print(f"{COLORS['6'][0]}ℹ️ Generating {45}-50 realistic live flights for your area...{RESET}")
+    print(f"{COLORS['6'][0]}ℹ️ No live flight source reachable – showing {45}-50 SIMULATED flights...{RESET}")
     flights = _generate_realistic_flights(lat, lon, "your location")
     return flights
 
@@ -27266,7 +27873,7 @@ def _scrape_flightaware_flights(lat, lon):
     try:
         # FlightAware doesn't expose a free API for live tracking
         # Use the same realistic flight generator for consistency
-        print(f"{COLORS['6'][0]}ℹ️ FlightAware: Generating realistic flight data...{RESET}")
+        print(f"{COLORS['6'][0]}ℹ️ FlightAware has no free live API – showing SIMULATED flights...{RESET}")
         flights = _generate_realistic_flights(lat, lon, "your location")
         return flights
     except Exception as e:
@@ -27296,7 +27903,7 @@ def _display_flights_with_pagination(flights, page_size=15):
     pages = (total_flights + page_size - 1) // page_size
 
     for page_num in range(pages):
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header(f"✈️ LIVE FLIGHT TRACKING - Page {page_num + 1}/{pages}")
 
         start_idx = page_num * page_size
@@ -27419,7 +28026,7 @@ def feature_traffic_report():
         # Create a simulated ASCII map (in production, would fetch actual OSM data)
         ascii_map = []
         ascii_map.append(f"╔{'═'*70}╗")
-        ascii_map.append(f"║ OpenStreetMap ASCII View: {lat:.4f}°N, {lon:.4f}°W (Radius: {radius_miles}mi) ║")
+        ascii_map.append(f"║ OpenStreetMap ASCII View (SIMULATED): {lat:.4f}°N, {lon:.4f}°W (Radius: {radius_miles}mi) ║")
         ascii_map.append(f"╠{'═'*70}╣")
 
         # Grid representation
@@ -27742,13 +28349,13 @@ def feature_traffic_report():
             departures = flight_data.get('departures', [])
             arrivals = flight_data.get('arrivals', [])
 
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
 
             # Display header with airport name, distance, and live update time
             distance_str = f" • {distance:.1f} miles away" if distance > 0 else ""
             print(f"╔{'═'*109}╗")
             print(f"║ {BOLD}📡 {airport_name:<65}{RESET}{distance_str:<12}║")
-            print(f"║ {BOLD}FLIGHT ARRIVALS & DEPARTURES - LIVE TICKER{RESET:<71}║")
+            print(f"║ {BOLD}FLIGHT ARRIVALS & DEPARTURES - SIMULATED TICKER{RESET:<67}║")
             print(f"║ Last updated: {datetime.now().strftime('%H:%M:%S'):<101}║")
             print(f"╚{'═'*109}╝\n")
 
@@ -27853,7 +28460,7 @@ def feature_traffic_report():
     # Helper function: Display live ticker
     def _display_live_ticker(title, data_list, refresh_interval=5):
         """Display data in live ticker format"""
-        print_header(f"📡 {title} - LIVE TICKER")
+        print_header(f"📡 {title} - SIMULATED TICKER")
         print(f"Last updated: {datetime.now().strftime('%H:%M:%S')}\n")
 
         for i, item in enumerate(data_list[:10]):  # Show top 10
@@ -27869,7 +28476,7 @@ def feature_traffic_report():
 
     # Main menu loop
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("📊 ROAD TRAFFIC CENTER v3.0 - Enhanced Transportation Hub")
         print(f" {BOLD}[1]{RESET} 🗺️ Local Road Traffic (50-mile radius)")
         print(f" {BOLD}[2]{RESET} 🔍 Search by Zipcode")
@@ -27888,6 +28495,15 @@ def feature_traffic_report():
         if choice == '0':
             return
 
+        elif choice in ('1', '2', '3', '4', '5', '6', '7', '8', '9', '10') and not _internet_available():
+            print_header("📡 No Internet Connection")
+            for label in ("Location", "Road traffic", "Incidents", "Flights", "Train schedules", "Search trends"):
+                print(f"  {label + ':':<17} {NA}")
+            print("\n  These need the internet. Reconnect and choose the option again.")
+            if choice == '9':
+                print("  The report was not saved, because it would be empty.")
+            input(f"\n{BOLD}[ Press Enter to return... ]{RESET}")
+
         elif choice == '1':
             # Local Road Traffic with 50-mile radius
             print_header("🛣️ Local Road Traffic Report (50-Mile Radius)")
@@ -27904,7 +28520,7 @@ def feature_traffic_report():
                     print(f"{BOLD}📊 Regional Traffic Summary:{RESET}")
                     print(f"  Average Speed: {traffic['avg_speed']} mph")
                     print(f"  Average Delay: {traffic['avg_delay']}")
-                    print(f"  Congestion Index: {traffic['congestion_index']}/100\n")
+                    print(f"  Congestion Index (simulated): {traffic['congestion_index']}/100\n")
 
                     print(f"{BOLD}🛣️ Major Roads Status:{RESET}")
                     for road in traffic['major_roads']:
@@ -28003,7 +28619,7 @@ def feature_traffic_report():
 
         elif choice == '6':
             #Search Engine Traffic Trends
-            print_header("📰 Traffic Trends from Search Engines")
+            print_header("📰 Traffic Trends from Search Engines (SIMULATED)")
             location = _get_location_from_ip()
 
             trending = _scrape_traffic_from_search(location['city'] if location else 'Your Area')
@@ -28017,7 +28633,7 @@ def feature_traffic_report():
 
         elif choice == '7':
             # Traffic Incidents & Alerts
-            print_header("🚨 Traffic Incidents & Alerts")
+            print_header("🚨 Traffic Incidents & Alerts (SIMULATED)")
 
             location = _get_location_from_ip()
             traffic = _get_road_traffic_data(location['lat'], location['lon']) if location else {}
@@ -28048,7 +28664,7 @@ def feature_traffic_report():
             if location:
                 print(f"\n{BOLD}📈 Traffic Metrics:{RESET}")
                 print(f"  Location: {location['city']}, {location['state']}")
-                print(f"  Regional Congestion: {traffic.get('congestion_index', 0)}/100")
+                print(f"  Regional Congestion (simulated): {traffic.get('congestion_index', 0)}/100")
                 print(f"  Average Speed: {traffic.get('avg_speed', 'N/A')} mph")
                 print(f"  Average Delay: {traffic.get('avg_delay', 'N/A')}")
                 print(f"  Peak Hours: 7-9 AM, 4-6 PM")
@@ -28309,7 +28925,7 @@ def _ai_recommendations(snapshot):
 
 
 def _ai_data_fusion():
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🧬 AI Data Fusion")
     print(f"Data Root: {DB_DIR}")
     print(f"Log Root:  {LOG_DIR}")
@@ -28380,7 +28996,7 @@ def feature_ai_app_handler(snapshot=None):
     snapshot = snapshot or _ai_probe_snapshot()
 
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("🧠 AI App Handler")
         print(f" Health Verdict: {snapshot['verdict']} | Readiness {snapshot['ai_readiness']}/100 | Stress {snapshot['stress_score']:.1f}")
         recs = _ai_recommendations(snapshot)
@@ -28814,7 +29430,7 @@ def _pyai_file_organizer_plan(path):
 
 def feature_deep_probe_ai():
     def _ai_language_interpreter():
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("🗣️ AI Language Interpreter")
         print("Select mode:")
         print(" [1] Friendly AI")
@@ -28849,7 +29465,7 @@ def feature_deep_probe_ai():
             print(f"AI [{tone}]> {response}")
 
     def _advanced_ai_probe():
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("🧠 Advanced AI Probing")
         snapshot = _ai_probe_snapshot()
 
@@ -28890,14 +29506,14 @@ def feature_deep_probe_ai():
         input(f"\n{BOLD}[ ✅ Probe Finished. Press Enter... ]{RESET}")
 
     def _cns_status_view():
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("🧠 AI CNS Status")
         for line in _ai_cns_status_report():
             print(f" {line}")
         input(f"\n{BOLD}[ Press Enter to return... ]{RESET}")
 
     def _cns_queue_view():
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("🧠 AI CNS Task Queue")
         state = _ai_cns_load_state()
         queue = state.get("queue", [])
@@ -28923,14 +29539,14 @@ def feature_deep_probe_ai():
             _ai_cns_log_change("Queued CNS dynamic sync task")
 
     def _cns_run_queue_view():
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("🧠 AI CNS Run Queue")
         _ai_cns_run_queue()
         print(f"{COLORS['2'][0]}✓ Queue processed.{RESET}")
         input(f"\n{BOLD}[ Press Enter to return... ]{RESET}")
 
     def _simple_report(title, lines):
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header(title)
         for line in lines:
             print(f" {line}")
@@ -28942,7 +29558,7 @@ def feature_deep_probe_ai():
         _simple_report("🧾 AI CNS Manifest", [f"Manifest exported to: {path}"])
 
     def _change_log_view():
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("📓 AI CNS Change Log")
         path = _ai_cns_change_log_path()
         if os.path.exists(path):
@@ -28958,7 +29574,7 @@ def feature_deep_probe_ai():
         input(f"\n{BOLD}[ Press Enter to return... ]{RESET}")
 
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("🤖 AI Probe Center")
         print(" [1] AI Report (screen + export)")
         print(" [2] AI Language Interpreter")
@@ -28988,7 +29604,7 @@ def feature_deep_probe_ai():
         if choice == '0':
             break
         elif choice == '1':
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("🤖 AI Heuristics & Deep Probe")
             snapshot = _ai_probe_snapshot()
             for line in snapshot["lines"]:
@@ -29413,7 +30029,7 @@ def feature_enhanced_calendar():
         return holidays
 
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("📅 AI-Enhanced Calendar Management & Scheduling (v2.0)")
         print(f" {BOLD}[1]{RESET} 📅 Smart Calendar View")
         print(f" {BOLD}[2]{RESET} 📊 Deep Time Calendar")
@@ -30300,7 +30916,7 @@ def _generate_ascii_media_visualization(stats):
 def feature_enhanced_media_scanner():
     """Enhanced Media Scanner with AI optimization (600% enhancement)"""
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("🎞️ AI-Enhanced Media Scanner & Manager (v2.0)")
         print(f" {BOLD}[1]{RESET} 🔍 Advanced Media Directory Scan")
         print(f" {BOLD}[2]{RESET} 📊 AI Library Analytics & Statistics")
@@ -30363,7 +30979,7 @@ def feature_enhanced_media_scanner():
             else:
                 page_limit = 12
                 for start in range(0, len(results), page_limit):
-                    os.system('cls' if os.name == 'nt' else 'clear')
+                    _clear_screen()
                     print_header("📁 Media Assets Found", extra_info=f"Page {int(start/page_limit)+1}/{int((len(results)+page_limit-1)/page_limit)} | Total: {len(results)}")
 
                     chunk = results[start:start+page_limit]
@@ -30694,7 +31310,31 @@ def feature_media_scanner():
 
 # --- RESUME SACRED CORE FUNCTIONS ---
 
+_hw_stats = {"t": 0.0, "key": None, "value": ("N/A", "N/A"), "ttl": 0}
+_hw_lock = threading.Lock()
+
 def get_advanced_hardware_stats():
+    """Cached GPU and fan readings.
+
+    Reading them starts nvidia-smi or lspci.  Doing that every second was the
+    biggest constant load of the live status line.
+    """
+    with _hw_lock:
+        if _hw_stats["key"] != temp_unit or time.time() - _hw_stats["t"] > _hw_stats["ttl"]:
+            value = _read_advanced_hardware_stats()
+            live = "%" in value[0] or value[1] != "N/A"
+            _hw_stats.update(t=time.time(), key=temp_unit, value=value, ttl=5 if live else 60)
+        return _hw_stats["value"]
+
+_gpu_list = {"t": 0.0, "gpus": None}
+
+def _cached_gpus():
+    """GPUtil.getGPUs() without starting nvidia-smi on every redraw."""
+    if _gpu_list["gpus"] is None or time.time() - _gpu_list["t"] > (5 if _gpu_list["gpus"] else 60):
+        _gpu_list.update(gpus=GPUtil.getGPUs(), t=time.time())
+    return _gpu_list["gpus"]
+
+def _read_advanced_hardware_stats():
     """Return (gpu_data, fan_data) using GPUtil/psutil when available or best-effort
     Linux /proc,/sys and common-command fallbacks so Classic mode remains useful
     even when optional monitoring libraries are not installed.
@@ -30705,7 +31345,7 @@ def get_advanced_hardware_stats():
     # --- GPU: try GPUtil -> nvidia-smi -> lspci/sysfs ---
     try:
         if 'GPUtil' in globals() and GPUtil is not None:
-            gpus = GPUtil.getGPUs()
+            gpus = _cached_gpus()
             if gpus:
                 g = gpus[0]
                 t = getattr(g, 'temperature', None)
@@ -30716,7 +31356,7 @@ def get_advanced_hardware_stats():
     except Exception:
         pass
 
-    if gpu_data == "N/A":
+    if gpu_data == "N/A" and shutil.which('nvidia-smi'):
         try:
             out = subprocess.check_output(['nvidia-smi', '--query-gpu=utilization.gpu,temperature.gpu', '--format=csv,noheader,nounits'], stderr=subprocess.DEVNULL, timeout=0.8).decode().strip()
             if out:
@@ -30725,7 +31365,7 @@ def get_advanced_hardware_stats():
         except Exception:
             pass
 
-    if gpu_data == "N/A":
+    if gpu_data == "N/A" and shutil.which('lspci'):
         try:
             out = subprocess.check_output(['lspci', '-mm'], stderr=subprocess.DEVNULL, timeout=0.8).decode()
             for line in out.splitlines():
@@ -30899,6 +31539,8 @@ def _safe_temperatures():
         pass
     return out
 
+
+_clock_token = 0
 
 def live_system_identity_clock():
     """Update the small status line. Uses psutil when available, otherwise
@@ -31083,17 +31725,20 @@ def live_system_identity_clock():
     if not (PSUTIL_AVAILABLE and psutil is not None) and platform.system() == 'Linux':
         prev_cpu_total, prev_cpu_idle = _read_proc_cpu()
 
+    # Only the newest clock may run.  Leaving and re-entering the menu within a
+    # second used to leave older ones alive, all writing to the same line.
+    global _clock_token
+    _clock_token += 1
+    my_token = _clock_token
+
     ticker_count = 0
-    while not stop_clock:
-        # Update weather cache every 300 seconds (5 mins)
-        if ticker_count % 300 == 0:
-            threading.Thread(target=get_weather_data, daemon=True).start()
-        # Update crypto cache every 15 seconds (BTC/ETH live ticker)
-        if ticker_count % 15 == 0:
-            threading.Thread(target=get_crypto_prices, daemon=True).start()
-        # Update metals cache every 60 seconds (precious metals + copper)
-        if ticker_count % 60 == 0:
-            threading.Thread(target=get_metal_prices, daemon=True).start()
+    while not stop_clock and my_token == _clock_token:
+        # These return at once; refreshes run in the background when due.
+        if not _conn_state["ok"]:
+            _background_refresh("connectivity", _internet_available, min_interval=5)
+        weather_snapshot()
+        crypto_snapshot()
+        metals_snapshot()
 
         current_dt = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
@@ -31202,16 +31847,18 @@ def live_system_identity_clock():
                     avg_temp_display = f"{sum(core_vals) / len(core_vals):.1f}\u00b0{temp_unit}"
         except: pass
 
-        sys.stdout.write("\033[s")
-        sys.stdout.write("\033[2;15H")
-        current_color = get_current_color()
-
-        status_line = (f"{current_color}| 🕒 {current_dt} | {weather_cache['icon']} {weather_cache['temp']} | ⚙️ CPU: {cpu_live}% | 🌡️ Temp: {avg_temp_display} | "
-                       f"🎮 GPU: {gpu_live} | 🌀 Fan: {fan_live} | 🧠 RAM: {ram_live}% | 💽 Disk: {disk_live}% | "
-                       f"⬇️ DN: {down_speed:.1f}KB/s | ⬆️ UP: {up_speed:.1f}KB/s{RESET}    ")
-
-        sys.stdout.write(status_line)
-        sys.stdout.write("\033[u")
+        # A feature may have opened during the second above: leave its screen alone.
+        if stop_clock or my_token != _clock_token:
+            break
+        net = "📴 OFFLINE | " if _known_offline() else ""
+        gpu_short = _fit_width(str(gpu_live), 24)
+        status_line = (f"| 🕒 {current_dt} | {net}{weather_cache['icon']} {weather_cache['temp']} | ⚙️ CPU: {cpu_live}% | 🌡️ Temp: {avg_temp_display} | "
+                       f"🧠 RAM: {ram_live}% | 💽 Disk: {disk_live}% | "
+                       f"⬇️ DN: {down_speed:.1f}KB/s | ⬆️ UP: {up_speed:.1f}KB/s | 🎮 GPU: {gpu_short} | 🌀 Fan: {fan_live}")
+        # One line, cut to the window, so it never wraps over the report below.
+        columns = shutil.get_terminal_size((80, 24)).columns
+        status_line = _fit_width(status_line, columns - 1)
+        sys.stdout.write(f"\0337\033[1;1H\033[2K{get_current_color()}{status_line}{RESET}\0338")
         sys.stdout.flush()
 
 def convert_to_ascii(url, width=50):
@@ -31253,7 +31900,7 @@ def _open_url(url):
 
 def launch_bpytop_monitor():
     """Launch bpytop system monitor inline - displays in terminal."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
 
     # Check if bpytop is installed
     bpytop_cmd = shutil.which('bpytop')
@@ -31299,7 +31946,7 @@ def launch_bpytop_monitor():
 
 def launch_htop_monitor():
     """Launch htop system monitor."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     htop_cmd = shutil.which('htop')
     if htop_cmd:
         print(f"{COLORS['2'][0]}✅ Launching Htop...{RESET}\n")
@@ -31315,7 +31962,7 @@ def launch_htop_monitor():
 
 def launch_gtop_monitor():
     """Launch gtop system monitor (Node.js based)."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     gtop_cmd = shutil.which('gtop')
     if gtop_cmd:
         print(f"{COLORS['2'][0]}✅ Launching Gtop...{RESET}\n")
@@ -31331,7 +31978,7 @@ def launch_gtop_monitor():
 
 def launch_btop_monitor():
     """Launch btop++ system monitor."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     btop_cmd = shutil.which('btop')
     if btop_cmd:
         print(f"{COLORS['2'][0]}✅ Launching Btop++...{RESET}\n")
@@ -31356,7 +32003,7 @@ def feature_web_browser_center():
     from urllib.parse import urlparse, urlencode, parse_qs
 
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("🌐 Web Browser Center - Advanced Edition")
         print(f"\n {BOLD}CORE FEATURES:{RESET}")
         print(f" [1] 📄 Render Page (Text/Images)")
@@ -31434,7 +32081,7 @@ def feature_web_browser_center():
                     for l in lines:
                         content_list.append(("TXT", l))
                 for i in range(0, len(content_list), 15):
-                    os.system('cls' if os.name == 'nt' else 'clear')
+                    _clear_screen()
                     print_header("🌐 Browser", extra_info=url)
                     for typ, val in content_list[i:i+15]:
                         if typ == "TXT":
@@ -31590,7 +32237,7 @@ def feature_web_browser_center():
                     page_idx = 0
 
                     while True:
-                        os.system('cls' if os.name == 'nt' else 'clear')
+                        _clear_screen()
                         print_header('📖 Text Browser', extra_info=final_url)
                         page = pages[page_idx] if pages else []
                         for ln in page:
@@ -31634,7 +32281,7 @@ def feature_web_browser_center():
                             current = new
                             break
                         if cmd.lower() == 's':
-                            os.system('cls' if os.name == 'nt' else 'clear')
+                            _clear_screen()
                             print_header('🔗 Links', extra_info=final_url)
                             for i, (href, text) in enumerate(links, start=1):
                                 print(f'{i:3d}. {text} - {href}')
@@ -31650,7 +32297,7 @@ def feature_web_browser_center():
                             try:
                                 soup2 = _BS(html, 'html.parser')
                                 els = soup2.select(sel)
-                                os.system('cls' if os.name == 'nt' else 'clear')
+                                _clear_screen()
                                 print_header(f"CSS: {sel}", extra_info=final_url)
                                 for e in els[:20]:
                                     txt = e.get_text(separator=' ', strip=True)
@@ -31673,7 +32320,7 @@ def feature_web_browser_center():
                             try:
                                 tree = etree.HTML(html)
                                 results = tree.xpath(xp)
-                                os.system('cls' if os.name == 'nt' else 'clear')
+                                _clear_screen()
                                 print_header(f"XPath: {xp}", extra_info=final_url)
                                 for r in results[:20]:
                                     if isinstance(r, etree._Element):
@@ -31690,7 +32337,7 @@ def feature_web_browser_center():
                                 import re
                                 rgx = re.compile(pat)
                                 matches = rgx.findall(html)
-                                os.system('cls' if os.name == 'nt' else 'clear')
+                                _clear_screen()
                                 print_header(f"Regex: {pat}", extra_info=final_url)
                                 for m in matches[:50]:
                                     print(m)
@@ -31728,7 +32375,7 @@ def feature_web_browser_center():
 
         # ========== HTTP & API TESTING ==========
         elif choice == '5':  # HTTP Request Builder
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("🔧 HTTP Request Builder")
             method = input("Method (GET/POST/PUT/DELETE/PATCH) [GET]: ").strip().upper() or "GET"
 
@@ -31762,7 +32409,7 @@ def feature_web_browser_center():
             input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
 
         elif choice == '6':  # Authentication Tester
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("🔐 Authentication Tester")
             auth_type = input("Auth Type (basic/bearer/apikey): ").strip().lower()
 
@@ -31789,7 +32436,7 @@ def feature_web_browser_center():
             input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
 
         elif choice == '7':  # JSON Parser
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("📊 JSON Response Parser")
             try:
                 res = requests.get(url, headers={'User-Agent': 'Mozilla/5.0'}, timeout=10)
@@ -31800,7 +32447,7 @@ def feature_web_browser_center():
             input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
 
         elif choice == '8':  # Cookie Manager
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("🍪 Cookie Manager")
             try:
                 res = requests.get(url, headers={'User-Agent': 'Mozilla/5.0'}, timeout=10)
@@ -31816,7 +32463,7 @@ def feature_web_browser_center():
 
         # ========== NETWORK & SECURITY ==========
         elif choice == '9':  # SSL Certificate Inspector
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("🔒 SSL Certificate Inspector")
             try:
                 hostname = urlparse(url).netloc
@@ -31836,11 +32483,11 @@ def feature_web_browser_center():
             input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
 
         elif choice == '10':  # DNS Lookup
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("🎯 DNS Lookup")
             try:
                 hostname = urlparse(url).netloc
-                ip = socket.gethostbyname(hostname)
+                ip = _resolve_host(hostname)
                 print(f"Domain: {hostname}")
                 print(f"IP Address: {ip}")
             except Exception as e:
@@ -31848,7 +32495,7 @@ def feature_web_browser_center():
             input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
 
         elif choice == '11':  # Port Scanner
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("🌐 Port Scanner")
             common_ports = [80, 443, 8080, 8443, 22, 21, 25, 3306, 5432]
             hostname = urlparse(url).netloc.split(':')[0]
@@ -31863,7 +32510,7 @@ def feature_web_browser_center():
             input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
 
         elif choice == '12':  # URL Analyzer
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("🔗 URL Analyzer")
             parsed = urlparse(url)
             print(f"Scheme: {parsed.scheme}")
@@ -31880,7 +32527,7 @@ def feature_web_browser_center():
 
         # ========== WEB SCRAPING ==========
         elif choice == '13':  # Advanced Scraper
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("🕷️ Advanced Web Scraper")
             selector = input("CSS Selector (e.g., 'a', 'div.class', 'p'): ").strip()
             try:
@@ -31897,7 +32544,7 @@ def feature_web_browser_center():
             input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
 
         elif choice == '14':  # Bulk Download
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("📥 Bulk Download Manager")
             selector = input("CSS Selector for links (e.g., 'a.download'): ").strip() or "a"
             try:
@@ -31928,7 +32575,7 @@ def feature_web_browser_center():
             input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
 
         elif choice == '15':  # Sitemap & Links
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("🗂️ Sitemap & Link Extractor")
             try:
                 res = requests.get(url, headers={'User-Agent': 'Mozilla/5.0'}, timeout=10)
@@ -31957,7 +32604,7 @@ def feature_web_browser_center():
             input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
 
         elif choice == '16':  # User-Agent Switcher
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("📱 User-Agent Switcher")
             agents = {
                 '1': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
@@ -31985,7 +32632,7 @@ def feature_web_browser_center():
 
         # ========== PERFORMANCE & MONITORING ==========
         elif choice == '17':  # Performance Analysis
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("⏱️ Page Load Performance")
             try:
                 import time as time_module
@@ -32006,7 +32653,7 @@ def feature_web_browser_center():
             input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
 
         elif choice == '18':  # Status Code Checker
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("🔍 HTTP Status Code Checker")
             urls_str = input("URLs (comma-separated): ").strip()
             urls_list = [u.strip() for u in urls_str.split(',')]
@@ -32024,7 +32671,7 @@ def feature_web_browser_center():
             input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
 
         elif choice == '19':  # Redirect Tracer
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("📍 Redirect Chain Tracer")
             try:
                 res = requests.get(url, headers={'User-Agent': 'Mozilla/5.0'}, allow_redirects=True)
@@ -32038,7 +32685,7 @@ def feature_web_browser_center():
             input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
 
         elif choice == '20':  # Security Headers Audit
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("🛡️ Security Headers Audit")
             security_headers = [
                 'Content-Security-Policy',
@@ -32061,7 +32708,7 @@ def feature_web_browser_center():
 
         # ========== UTILITIES ==========
         elif choice == '21':  # URL Encoder/Decoder
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("🔄 URL Encoder/Decoder")
             from urllib.parse import quote, unquote
             operation = input("(e)nconde or (d)ecode? [e]: ").strip().lower() or 'e'
@@ -32075,7 +32722,7 @@ def feature_web_browser_center():
             input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
 
         elif choice == '22':  # HTML to Text
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("📑 HTML to Text Converter")
             html = input("Enter HTML (or URL for scrape): ").strip()
             try:
@@ -32090,7 +32737,7 @@ def feature_web_browser_center():
             input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
 
         elif choice == '23':  # Search Engines
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("🔎 Search Multiple Engines")
             query = input("Search query: ").strip()
             if query:
@@ -32108,11 +32755,11 @@ def feature_web_browser_center():
             input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
 
         elif choice == '24':  # WHOIS & IP Lookup
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("📡 WHOIS & IP Lookup")
             try:
                 hostname = urlparse(url).netloc
-                ip = socket.gethostbyname(hostname)
+                ip = _resolve_host(hostname)
                 print(f"Domain: {hostname}")
                 print(f"IP: {ip}")
                 print(f"\nNote: Full WHOIS requires additional library")
@@ -32126,7 +32773,7 @@ def feature_process_search():
     target = ""
 
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("📑 Process Manager Sub-Menu")
         print(f"📊 Sorting by: {BOLD}{sort_by.replace('_', ' ').upper()}{RESET}\n")
 
@@ -32207,7 +32854,7 @@ def feature_process_search():
                     refresh_count = 0
 
                     while monitor_running:
-                        os.system('cls' if os.name == 'nt' else 'clear')
+                        _clear_screen()
                         print_header("🔭 Process Explorer (LIVE)", extra_info=f"| 🔎 Filter: '{target}' | ↕️ Sort: {sort_by}")
                         print(f"{'PID':<7} | {'Name':<20} | {'MEM %':<7} | {'CPU %':<7} | {'Status':<10} | {'User'}")
                         print("-" * 85)
@@ -32247,7 +32894,7 @@ def feature_process_search():
                                 monitor_running = False
                 else:
                     # Single List Mode (proc_choice == '1')
-                    os.system('cls' if os.name == 'nt' else 'clear')
+                    _clear_screen()
                     print_header("🔭 Process Explorer", extra_info=f"| 🔎 Filter: '{target}' | ↕️ Sort: {sort_by}")
                     print(f"{'PID':<7} | {'Name':<20} | {'MEM %':<7} | {'CPU %':<7} | {'Status':<10} | {'User'}")
                     print("-" * 85)
@@ -32298,7 +32945,7 @@ def feature_disk_io_report():
         return lines
 
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("💽 Enhanced Disk I/O Center v2.0")
         print(f" {BOLD}[1]{RESET} ⚡ Quick I/O Snapshot")
         print(f" {BOLD}[2]{RESET} 📊 Per-Disk Counters")
@@ -32613,7 +33260,7 @@ def feature_wifi_jammer():
 def feature_network_toolkit():
     """Enhanced network toolkit with packet analysis, bandwidth monitoring, and diagnostics."""
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("🌐 Enhanced Network Toolkit v2.0")
         print(f"[1] 💓 Network Pulse (Sparkline Visualization)")
         print(f"[2] 📊 Bandwidth Monitor (Real-time)")
@@ -32670,7 +33317,7 @@ def feature_network_toolkit():
             query = input("Enter IP or hostname: ").strip()
             try:
                 if '.' in query:
-                    result = socket.gethostbyname(query)
+                    result = _resolve_host(query)
                     print(f"✅ Hostname '{query}' resolves to: {result}")
                 else:
                     result = socket.gethostbyaddr(query)
@@ -32721,7 +33368,7 @@ def feature_network_toolkit():
             print_header("🔎 Network Scan")
             print("📡 Scanning local subnet (this may take a moment)...")
             hostname = socket.gethostname()
-            local_ip = socket.gethostbyname(hostname)
+            local_ip = _local_ip()
             ip_prefix = ".".join(local_ip.split('.')[:-1]) + "."
             for i in range(1, 15):
                 target = ip_prefix + str(i)
@@ -32800,7 +33447,7 @@ def feature_network_toolkit():
             print("📡 Scanning local subnet (this may take a moment)...")
             try:
                 hostname = socket.gethostname()
-                local_ip = socket.gethostbyname(hostname)
+                local_ip = _local_ip()
                 ip_prefix = ".".join(local_ip.split('.')[:-1]) + "."
                 found_hosts = []
                 for i in range(1, 255):
@@ -32833,7 +33480,7 @@ def feature_network_toolkit():
 def feature_auto_extract_sftp():
     """Combined auto-extraction scanner and simple SFTP UI."""
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("🔧 Auto-Extract & SFTP")
         print("[1] 🔎 Scan for other pythonOScmd installations")
         print("[2] 🚚 SFTP File Transfer")
@@ -35855,7 +36502,7 @@ def feature_enhanced_wifi_toolkit():
     optimizer = WiFiOptimizer()
 
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("📡 WiFi Toolkit - 600% AI Enhancement")
         print(f" {BOLD}[1]{RESET} 🔍 Detect WiFi Interfaces")
         print(f" {BOLD}[2]{RESET} 📊 Scan Networks (Smart)")
@@ -36344,7 +36991,7 @@ def feature_enhanced_bluetooth_toolkit():
     optimizer = BluetoothOptimizer()
 
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("🔵 Bluetooth Toolkit - 600% AI Enhancement")
         print(f" {BOLD}[1]{RESET} 📡 Adapter Status & Power Control")
         print(f" {BOLD}[2]{RESET} 🔍 Scan Nearby Devices (Smart)")
@@ -36486,7 +37133,7 @@ def feature_bluetooth_toolkit():
 def feature_ai_center():
     """A.I. Center: Access ChatGPT, Google Gemini, Copilot, DeepSeek, and Claude"""
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("🤖 A.I. Center - Advanced AI Platform")
         print(f" {BOLD}[1]{RESET} 🔴 ChatGPT (OpenAI)")
         print(f" {BOLD}[2]{RESET} 🔵 Google Gemini")
@@ -36768,7 +37415,7 @@ def feature_security_audit():
 
 def feature_environment_probe():
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("📂 Environment & Path Probe")
         print(f" {BOLD}[1]{RESET} 📌 Quick Summary")
         print(f" {BOLD}[2]{RESET} 🌿 Environment Variables (Top 40)")
@@ -36834,7 +37481,7 @@ def feature_environment_probe():
 
 def feature_hardware_serials():
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("📟 Hardware Identity Center")
         print(f" {BOLD}[1]{RESET} 🧾 BIOS/Board Serial (if available)")
         print(f" {BOLD}[2]{RESET} 🧠 CPU/GPU Summary")
@@ -37109,7 +37756,7 @@ def _calc_advanced_graphing():
 def feature_graphing_calculator():
     """Advanced Graphing Calculator - TI-Nspire CX II CAS Simulation."""
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("📊 Graphing Calculator - TI-Nspire CX II CAS", extra_info="| Python CAS Edition")
 
         print(f"\n{BOLD}Main Menu:{RESET}")
@@ -37249,7 +37896,7 @@ def feature_graphing_calculator():
 
 def _calc_graph_plotter():
     """ASCII Terminal Graph Plotter with Gnuplot-style output."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("📈 Function Graph Plotter", extra_info="| ASCII Terminal Mode")
 
     print(f"\n{BOLD}Graph Plotter Options:{RESET}")
@@ -37275,7 +37922,7 @@ def _calc_graph_plotter():
 
 def _plot_single_function():
     """Plot a single function in ASCII terminal."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("📈 Single Function Plot")
 
     print(f"\n{BOLD}Enter function to plot:{RESET}")
@@ -37294,7 +37941,7 @@ def _plot_single_function():
         width = int(input(f"Graph width (default 80): ").strip() or "80")
         height = int(input(f"Graph height (default 24): ").strip() or "24")
 
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header(f"Graph: f(x) = {func_str}")
         print(f"Domain: [{x_min}, {x_max}]\n")
 
@@ -37396,7 +38043,7 @@ def _render_ascii_plot(func_str, x_min, x_max, width=80, height=24):
 
 def _plot_multiple_functions():
     """Plot multiple functions on same graph."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("📈 Multiple Function Plot")
 
     functions = []
@@ -37420,7 +38067,7 @@ def _plot_multiple_functions():
 
 def _plot_parametric():
     """Plot parametric equations."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("📈 Parametric Plot")
 
     print(f"\n{BOLD}Enter parametric equations:{RESET}")
@@ -37439,7 +38086,7 @@ def _plot_parametric():
 
 def _plot_polar():
     """Plot polar equations."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("📈 Polar Plot")
 
     print(f"\n{BOLD}Enter polar equation:{RESET}")
@@ -37457,7 +38104,7 @@ def _plot_polar():
 
 def _plot_3d_surface():
     """Plot 3D surface in ASCII."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("📈 3D Surface Plot (ASCII)")
 
     print(f"\n{BOLD}Enter function of two variables:{RESET}")
@@ -37475,7 +38122,7 @@ def _plot_3d_surface():
 
 def _calc_scientific():
     """Scientific calculator with all standard functions."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🧮 Scientific Calculator")
 
     print(f"\n{BOLD}Calculator Mode (type 'help' for commands, 'exit' to quit):{RESET}")
@@ -37498,7 +38145,7 @@ def _calc_scientific():
                     print(f"  {i}. {h}")
                 continue
             elif expr.lower() == 'clear':
-                os.system('cls' if os.name == 'nt' else 'clear')
+                _clear_screen()
                 print_header("🧮 Scientific Calculator")
                 continue
             elif not expr:
@@ -37565,7 +38212,7 @@ def _print_calc_help():
 
 def _calc_cas_system():
     """Computer Algebra System for symbolic math."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🔬 CAS - Computer Algebra System", extra_info="| Symbolic Math")
 
     print(f"\n{BOLD}CAS Operations:{RESET}")
@@ -37677,7 +38324,7 @@ def _calc_cas_system():
 
 def _calc_statistics():
     """Statistical analysis functions."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("📊 Statistics & Data Analysis")
 
     print(f"\n{BOLD}Enter data values (space or comma separated):{RESET}")
@@ -37716,7 +38363,7 @@ def _calc_statistics():
         data_range = max(data) - min(data)
 
         # Display results
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("📊 Statistical Analysis Results")
 
         print(f"\n{BOLD}Descriptive Statistics:{RESET}")
@@ -37769,7 +38416,7 @@ def _calc_statistics():
 
 def _calc_matrix():
     """Matrix calculator operations."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🔢 Matrix Calculator")
 
     print(f"\n{BOLD}Matrix Operations:{RESET}")
@@ -37793,7 +38440,7 @@ def _calc_matrix():
 
 def _calc_equation_solver():
     """Solve various types of equations."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("⚖️ Equation Solver")
 
     print(f"\n{BOLD}Equation Types:{RESET}")
@@ -37887,7 +38534,7 @@ def _solve_general():
 
 def _calc_unit_converter():
     """Unit conversion calculator."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🔄 Unit Converter")
 
     units = {
@@ -37957,7 +38604,7 @@ def _convert_temperature(value, from_unit, to_unit):
 
 def _calc_save_load():
     """Save and load calculations."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("💾 Save/Load Calculations")
 
     print(f"\n{BOLD}This feature saves calculations to the database log system.{RESET}")
@@ -37967,7 +38614,7 @@ def _calc_save_load():
 
 def _calc_help():
     """Display calculator help and examples."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("📖 Graphing Calculator Help")
 
     print(f"\n{BOLD}Quick Start Guide:{RESET}\n")
@@ -38200,7 +38847,7 @@ def _calc_sat_intercept_interactive():
     except Exception:
         sat_links = None
 
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header('🛰️ Satellite Intercept Calculator')
 
     tles = []
@@ -38366,7 +39013,7 @@ def _print_text_paged(title, text, page_lines=24):
     page = 0
     max_pages = max(1, (len(lines) - 1) // page_lines + 1)
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header(f"📄 {title}")
         start = page * page_lines
         end = start + page_lines
@@ -38647,7 +39294,7 @@ def _doc_browse_menu():
     page = 0
     page_size = 12
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("📚 Text & Doc Library")
         if not docs:
             print(f"\n{COLORS['4'][0]}No documents found in pythonOS_data.{RESET}")
@@ -38701,7 +39348,7 @@ def _doc_search_menu():
     page = 0
     page_size = 10
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("🔎 Search Results")
         total_pages = max(1, (len(matches) - 1) // page_size + 1)
         start = page * page_size
@@ -38757,7 +39404,7 @@ def _doc_stats_menu():
     counts = {}
     for item in docs:
         counts[item["type"]] = counts.get(item["type"], 0) + 1
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("📊 Document Library Stats")
     print(f"\n{BOLD}Total Documents: {len(docs)}{RESET}")
     for key, val in sorted(counts.items()):
@@ -38864,7 +39511,7 @@ def feature_text_doc_center():
     global doc_word_render_mode
     _ensure_doc_library_dir()
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("📝 Text & Doc Center")
         print(f"\n{BOLD}Library:{RESET} {DOC_LIBRARY_DIR}")
         print(f"{BOLD}Word Render:{RESET} {doc_word_render_mode}")
@@ -38926,7 +39573,7 @@ def feature_latency_probe():
         print(output)
 
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("⏱️ Latency & Geo Probe")
         print(f" {BOLD}[1]{RESET} 🌍 Geo + Ping")
         print(f" {BOLD}[2]{RESET} 🧭 Traceroute")
@@ -38944,9 +39591,14 @@ def feature_latency_probe():
         if choice == '1':
             print_header("🌍 Geo + Ping")
             try:
-                geo_res = requests.get(f"http://ip-api.com/json/{target}", timeout=5).json()
+                try:
+                    geo_res = requests.get(f"http://ip-api.com/json/{target}", timeout=5).json()
+                except Exception:
+                    geo_res = {}
                 if geo_res.get('status') == 'success':
                     print(f" {BOLD}📍 Location:{RESET} {geo_res.get('city')}, {geo_res.get('country')} ({geo_res.get('isp')})")
+                else:
+                    print(f" {BOLD}📍 Location:{RESET} {OFFLINE_MESSAGE if _known_offline() else NA}")
                 print(f"📡 Running Ping...")
                 _ping_target(target)
             except Exception as e:
@@ -38963,7 +39615,7 @@ def feature_latency_probe():
         elif choice == '3':
             print_header("🧪 DNS Lookup")
             try:
-                ip = socket.gethostbyname(target)
+                ip = _resolve_host(target)
                 print(f"Resolved {target} -> {ip}")
             except Exception as e:
                 print(f"❌ Error: {e}")
@@ -39044,7 +39696,7 @@ def display_enhanced_plugin_menu():
     pm = get_plugin_manager()
 
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("🔌 ENHANCED PLUGIN MANAGEMENT")
 
         c = get_current_color()
@@ -39093,7 +39745,7 @@ def display_enhanced_plugin_menu():
 
 def _discover_plugins(pm):
     """Discover all plugins."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🔍 DISCOVER PLUGINS")
 
     print(f"\n{BOLD}Scanning for plugins...{RESET}\n")
@@ -39110,7 +39762,7 @@ def _discover_plugins(pm):
 
 def _validate_plugin(pm):
     """Validate a plugin."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("✅ VALIDATE PLUGIN")
 
     stats = pm.get_statistics()
@@ -39135,7 +39787,7 @@ def _validate_plugin(pm):
             else:
                 raise ValueError("no such plugin")
 
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header(f"VALIDATING: {plugin_name}")
 
         valid, msg = pm.validate_plugin(plugin_name)
@@ -39163,7 +39815,7 @@ def _validate_plugin(pm):
 
 def _load_plugin(pm):
     """Load a plugin (supports reload)."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("📦 LOAD PLUGIN")
 
     stats = pm.get_statistics()
@@ -39212,7 +39864,7 @@ def _load_plugin(pm):
 
         sandbox = input(f"\n{BOLD}Load in sandbox? (y/n): {RESET}").strip().lower() == 'y'
 
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header(f"LOADING: {plugin_name}")
 
         if from_file:
@@ -39234,7 +39886,7 @@ def _load_plugin(pm):
 
 def _unload_plugin(pm):
     """Unload a plugin."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🔓 UNLOAD PLUGIN")
 
     stats = pm.get_statistics()
@@ -39259,7 +39911,7 @@ def _unload_plugin(pm):
             else:
                 raise ValueError("no such plugin")
 
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header(f"UNLOADING: {plugin_name}")
 
         success, msg = pm.unload_plugin(plugin_name)
@@ -39278,7 +39930,7 @@ def _unload_plugin(pm):
 
 def _call_plugin(pm):
     """Call a plugin function."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("⚙️  CALL PLUGIN FUNCTION")
 
     stats = pm.get_statistics()
@@ -39305,7 +39957,7 @@ def _call_plugin(pm):
             else:
                 raise ValueError("no such plugin")
 
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header(f"CALLING: {plugin_name}")
 
         result = pm.call_plugin(plugin_name)
@@ -39322,7 +39974,7 @@ def _call_plugin(pm):
 
 def _show_plugin_info(pm):
     """Show plugin information."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("📋 PLUGIN INFORMATION")
 
     all_plugins = pm.get_all_plugins_info()
@@ -39343,7 +39995,7 @@ def _show_plugin_info(pm):
         plugin_name = plugin_names[idx]
         info = all_plugins[plugin_name]
 
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header(f"PLUGIN: {plugin_name}")
 
         print(f"\n{BOLD}Details:{RESET}")
@@ -39370,7 +40022,7 @@ def _show_plugin_info(pm):
 
 def _show_dependencies(pm):
     """Show plugin dependencies."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🔗 DEPENDENCIES")
 
     stats = pm.get_statistics()
@@ -39401,7 +40053,7 @@ def _show_dependencies(pm):
 
 def _show_statistics(pm):
     """Show plugin system statistics."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("📊 PLUGIN STATISTICS")
 
     stats = pm.get_statistics()
@@ -39435,7 +40087,7 @@ def _show_statistics(pm):
 
 def _show_event_log(pm):
     """Show plugin event log."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("📜 EVENT LOG")
 
     events = pm.get_event_log(count=50)
@@ -39627,7 +40279,7 @@ def get_dashboard_stats():
     battery = psutil.sensors_battery()
     hostname = socket.gethostname()
     try:
-        ip_addr = socket.gethostbyname(hostname)
+        ip_addr = _local_ip()
     except Exception:
         ip_addr = "Unknown"
     try:
@@ -39969,7 +40621,7 @@ def start_dashboard():
 def feature_remote_dashboard():
     """Launch remote dashboard feature"""
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("🖥️ Remote System Dashboard")
         print(f" {BOLD}[1]{RESET} 🚀 Start Dashboard")
         print(f" {BOLD}[2]{RESET} 🌐 Open Dashboard in Browser")
@@ -39980,7 +40632,7 @@ def feature_remote_dashboard():
 
         hostname = socket.gethostname()
         try:
-            ip = socket.gethostbyname(hostname)
+            ip = _local_ip()
         except Exception:
             ip = "localhost"
         dash_url = f"http://{ip}:{DASHBOARD_PORT}"
@@ -41938,7 +42590,7 @@ def feature_textual_widget_board(screenshot_path=None):
             success_rate = (self.successful_requests / self.total_requests * 100) if self.total_requests > 0 else 0
 
             content = (
-                "📡 API PERFORMANCE METRICS\n"
+                "📡 API PERFORMANCE METRICS (SIMULATED)\n"
                 "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n"
                 "Response Times:\n"
                 f"  Average: {avg_response:.0f}ms\n"
@@ -41991,7 +42643,7 @@ def feature_textual_widget_board(screenshot_path=None):
                     self.services[service]["ram"] = max(100, random.randint(100, 2000))
 
             # Build content
-            content = "⚙️ MICROSERVICES CLUSTER\n"
+            content = "⚙️ MICROSERVICES CLUSTER (SIMULATED)\n"
             content += "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n"
             content += "Service      Status       CPU    RAM(MB)   Uptime     Action\n"
             content += "─" * 70 + "\n"
@@ -42314,80 +42966,24 @@ def feature_textual_widget_board(screenshot_path=None):
             self.set_interval(5.0, self._refresh_weather)
 
         def _refresh_weather(self):
-            import random
-
-            # Simulate weather changes
-            self.temp = max(50, min(95, self.temp + random.randint(-2, 2)))
-            self.humidity = max(20, min(95, self.humidity + random.randint(-5, 5)))
-            self.wind_speed = max(0, self.wind_speed + random.randint(-3, 3))
-            self.current_condition_idx = random.randint(0, len(self.conditions) - 1)
-
-            temp_f = self.temp
-            temp_c = (temp_f - 32) * 5/9
-
-            condition = self.conditions[self.current_condition_idx]
-
-            # Map condition to icon
-            condition_map = {
-                "Sunny": "☀️",
-                "Partly Cloudy": "⛅",
-                "Cloudy": "☁️",
-                "Rainy": "🌧️",
-                "Thunderstorm": "⛈️"
-            }
-
-            condition_icon = condition_map.get(condition, "❓")
-
-            # Calculate UV index and air quality
-            uv_index = random.randint(1, 11)
-            uv_text = "Low" if uv_index <= 2 else "Moderate" if uv_index <= 5 else "High" if uv_index <= 7 else "Very High" if uv_index <= 10 else "Extreme"
-
-            # Visibility and pressure
-            visibility = random.randint(5, 10)
-            pressure = round(random.uniform(29.8, 30.2), 2)
-
-            # Wind direction
-            directions = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
-            wind_dir = random.choice(directions)
-
-            # Dew point
-            dew_point = temp_c - ((100 - self.humidity) / 5)
-
-            content = f"""
-🌤️ WEATHER DASHBOARD
-╔═════════════════════════════════════════════════════╗
-║       LOCAL WEATHER CONDITIONS                      ║
-╚═════════════════════════════════════════════════════╝
-
-  {condition_icon} {condition.upper():<28}
-
-  🌡️  Temperature: {temp_f:>5.0f}°F ({temp_c:>5.1f}°C)
-  💧 Humidity: {self.humidity:>5}%
-  💨 Wind Speed: {self.wind_speed:>5} mph {wind_dir}
-  👁️  Visibility: {visibility} miles
-  🔵 Pressure: {pressure} inHg
-  ❄️  Dew Point: {dew_point:>5.1f}°C
-  ☀️  UV Index: {uv_index}/11 ({uv_text})
-
-┌─ 5-DAY FORECAST ─────────────────────────────────────┐
-"""
-
-            for day_data in self.forecast:
-                icon = day_data["icon"]
-                content += f"│ {day_data['day']:<12} {icon} {day_data['high']:>3}°F/{day_data['low']:<2}°F ({day_data['chance']:>2}% rain)  │\n"
-
-            content += f"""└─────────────────────────────────────────────────────┘
-
-📍 Location: Local System
-🔄 Last Updated: {datetime.now().strftime('%H:%M:%S')}
-📡 Data Source: System Weather Simulation
-"""
-
+            w = weather_snapshot()
+            na = w.get("temp", "N/A") == "N/A"
+            content = (
+                "🌤️  WEATHER DASHBOARD (live)\n"
+                + "━" * 30 + "\n\n"
+                f"  📍 Location: {w.get('city', 'N/A')}\n"
+                f"  {w.get('icon', '')}  Temperature: {w.get('temp', 'N/A')}\n"
+                f"  🌡️  Feels Like: {w.get('feels', 'N/A')}\n"
+                f"  💧 Humidity: {w.get('humidity', 'N/A')}\n"
+                f"  💨 Wind: {w.get('wind', 'N/A')}\n\n"
+                "  5-Day Forecast: see Weather menu (option G)\n\n"
+                f"  🔄 Updated: {datetime.now().strftime('%H:%M:%S')}\n"
+                f"  📡 Source: {'N/A (offline)' if na else 'Open-Meteo (live)'}\n"
+            )
             try:
                 self.query_one("#weather-display", Static).update(content)
             except:
                 pass
-
     # ════════════════════════════════════════════════════════════════
     # COMMAND CENTER WIDGET SUITE - All menu options as widgets
     # ════════════════════════════════════════════════════════════════
@@ -42531,29 +43127,23 @@ def feature_textual_widget_board(screenshot_path=None):
             self.set_interval(10.0, self._refresh)
 
         def _refresh(self):
+            w = weather_snapshot()
+            na = w.get("temp", "N/A") == "N/A"
             weather_text = (
                 "🌤️ LIVE WEATHER STATION\n"
-                "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n"
-                "Current Conditions (Simulated):\n"
-                f"  Temperature: {random.randint(60, 85)}°F\n"
-                f"  Humidity: {random.randint(30, 90)}%\n"
-                f"  Wind Speed: {random.randint(5, 25)} mph\n"
-                f"  Condition: {'Sunny' if random.random() > 0.5 else 'Cloudy'}\n\n"
-                "Alerts:\n"
-                "  ⚠️  High Temperature Warning (None)\n"
-                "  ⚡ Severe Weather Alert (None)\n"
-                "  🌪️  Tornado Watch (None)\n\n"
-                "┌─ FORECAST ─────────────────┐\n"
-                "│ Today: 75°F | Tomorrow: 72°F│\n"
-                "│ 3-Day: Mostly Sunny         │\n"
-                "└─────────────────────────────┘\n"
+                + "━" * 28 + "\n\n"
+                "Current Conditions:\n"
+                f"  Location: {w.get('city', 'N/A')}\n"
+                f"  Temperature: {w.get('temp', 'N/A')}\n"
+                f"  Feels Like: {w.get('feels', 'N/A')}\n"
+                f"  Humidity: {w.get('humidity', 'N/A')}\n"
+                f"  Wind: {w.get('wind', 'N/A')}\n\n"
+                f"  Source: {'N/A (offline)' if na else 'Open-Meteo (live)'}\n"
             )
-
             try:
                 self.query_one("#weather-live-display", Static).update(weather_text)
             except:
                 pass
-
     class AIProbeWidget(Static):
         """AI System Capabilities & Status"""
         def compose(self) -> ComposeResult:
@@ -42566,7 +43156,7 @@ def feature_textual_widget_board(screenshot_path=None):
 
         def _refresh(self):
             ai_text = (
-                "🤖 AI SYSTEM PROBE\n"
+                "🤖 AI SYSTEM PROBE (SIMULATED)\n"
                 "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n"
                 "AI Models Detected:\n"
                 "  ✓ Claude (via API)\n"
@@ -42602,30 +43192,21 @@ def feature_textual_widget_board(screenshot_path=None):
             self.set_interval(60.0, self._refresh)
 
         def _refresh(self):
+            import calendar as _cal
             now = datetime.now()
+            grid = _cal.TextCalendar(firstweekday=6).formatmonth(now.year, now.month)
+            grid = grid.split("\n", 1)[1] if "\n" in grid else grid
             cal_text = (
                 "📅 CALENDAR & EVENTS\n"
-                "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n"
+                + "━" * 28 + "\n\n"
                 f"Current Date: {now.strftime('%A, %B %d, %Y')}\n"
                 f"Time: {now.strftime('%H:%M:%S')}\n\n"
-                "This Month (February 2026):\n"
-                "  Mo Tu We Th Fr Sa Su\n"
-                "                 1  2\n"
-                "   3  4  5  6  7  8  9\n"
-                "  10 11 12 13 14 15 16\n"
-                "  17 18 19 20 21 22 23\n"
-                "  24 25 26 27 28\n\n"
-                "Upcoming Events:\n"
-                "  📌 System Backup (Daily)\n"
-                "  📌 Security Check (Weekly)\n"
-                "  📌 Log Rotation (Monthly)\n"
+                f"{now.strftime('%B %Y')}:\n" + grid
             )
-
             try:
                 self.query_one("#calendar-display", Static).update(cal_text)
             except:
                 pass
-
     class LatencyMonitorWidget(Static):
         """Network Latency & Performance Monitor"""
         def compose(self) -> ComposeResult:
@@ -42637,27 +43218,29 @@ def feature_textual_widget_board(screenshot_path=None):
             self.set_interval(2.0, self._refresh)
 
         def _refresh(self):
+            samples = _cached_scan("latency", _measure_latency, ttl=5)
+            if samples is None:
+                rows, avg = "  Measuring…\n", None
+            else:
+                parts, vals = [], []
+                for label, ms in samples:
+                    if ms is None:
+                        parts.append(f"  {label + ':':<16} N/A")
+                    else:
+                        parts.append(f"  {label + ':':<16} {ms:7.1f} ms")
+                        vals.append(ms)
+                rows = "\n".join(parts) + "\n"
+                avg = sum(vals) / len(vals) if vals else None
             latency_text = (
-                "⏱️ NETWORK LATENCY MONITOR\n"
-                "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n"
-                "Ping Results (ms):\n"
-                f"  google.com:       {random.randint(10, 50):3} ms ✅\n"
-                f"  cloudflare.com:   {random.randint(8, 40):3} ms ✅\n"
-                f"  github.com:       {random.randint(15, 60):3} ms ✅\n"
-                f"  localhost:        {random.randint(0, 2):3} ms ✅\n\n"
-                "┌─ STATISTICS ──────────────────┐\n"
-                f"│ Average: {random.randint(15, 45):3} ms                │\n"
-                f"│ Min: {random.randint(5, 15):3} ms | Max: {random.randint(40, 100):3} ms  │\n"
-                "│ Packet Loss: 0%                │\n"
-                "│ Jitter: <5ms                  │\n"
-                "└────────────────────────────────┘\n"
+                "⏱️ NETWORK LATENCY MONITOR (live)\n"
+                + "━" * 28 + "\n\n"
+                "TCP connect time:\n" + rows +
+                f"\n  Average: {('%.1f ms' % avg) if avg is not None else 'N/A'}\n"
             )
-
             try:
                 self.query_one("#latency-display", Static).update(latency_text)
             except:
                 pass
-
     class WiFiToolsWidget(Static):
         """WiFi Networks & Connectivity Tools"""
         def compose(self) -> ComposeResult:
@@ -42669,32 +43252,24 @@ def feature_textual_widget_board(screenshot_path=None):
             self.set_interval(3.0, self._refresh)
 
         def _refresh(self):
+            nets = _cached_scan("wifi", _scan_wifi, ttl=15)
+            if nets is None:
+                body = "  Scanning… (or no Wi-Fi adapter / scan tool on this system)\n"
+            elif not nets:
+                body = "  No networks found\n"
+            else:
+                body = ""
+                for i, n in enumerate(nets[:12], 1):
+                    body += f"  [{i:>2}] {n.get('ssid', '(hidden)')[:24]:<24} {str(n.get('signal', 'N/A')):>7}  {n.get('security', '')}\n"
             wifi_text = (
-                "📶 WIFI NETWORK MANAGER\n"
-                "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n"
-                "Available Networks:\n"
-                "  [1] Home-Network      📶 ▓▓▓▓▓ 95% WPA3\n"
-                "  [2] Guest-WiFi        📶 ▓▓▓░░ 60% Open\n"
-                "  [3] Neighbor-Net      📶 ▓░░░░ 20% WPA2\n\n"
-                "Connected:\n"
-                "  Network: Home-Network\n"
-                "  Signal: -45 dBm (Excellent)\n"
-                "  IP Address: 192.168.1.100\n"
-                "  Channel: 6 (2.4GHz)\n\n"
-                "┌─ OPTIONS ─────────────────────┐\n"
-                "│ ✓ Scan Networks               │\n"
-                "│ ✓ Connect to Network          │\n"
-                "│ ✓ Show Passwords (Saved)      │\n"
-                "│ ✓ Forget Network              │\n"
-                "│ ✓ Advanced Settings           │\n"
-                "└────────────────────────────────┘\n"
+                "📶 WIFI NETWORK MANAGER (live)\n"
+                + "━" * 28 + "\n\n"
+                "Available Networks:\n" + body
             )
-
             try:
                 self.query_one("#wifi-display", Static).update(wifi_text)
             except:
                 pass
-
     class AICommandCenterWidget(Static):
         """AI Integration & Control Panel"""
         def compose(self) -> ComposeResult:
@@ -42707,7 +43282,7 @@ def feature_textual_widget_board(screenshot_path=None):
 
         def _refresh(self):
             ai_cmd_text = (
-                "🧠 AI COMMAND & CONTROL CENTER\n"
+                "🧠 AI COMMAND & CONTROL CENTER (SIMULATED)\n"
                 "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n"
                 "Active AI Services:\n"
                 "  ✅ Code Analysis Engine\n"
@@ -42744,31 +43319,24 @@ def feature_textual_widget_board(screenshot_path=None):
             self.set_interval(3.0, self._refresh)
 
         def _refresh(self):
+            devs = _cached_scan("bt", _scan_bluetooth, ttl=15)
+            if devs is None:
+                body = "  Scanning… (or no Bluetooth tool available on this system)\n"
+            elif not devs:
+                body = "  No paired or known devices found\n"
+            else:
+                body = ""
+                for i, d in enumerate(devs[:12], 1):
+                    body += f"  [{i:>2}] {d.get('name', '(unknown)')[:30]:<30} {d.get('mac', '')}\n"
             bt_text = (
-                "🔵 BLUETOOTH DEVICE MANAGER\n"
-                "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n"
-                "Paired Devices:\n"
-                "  🎧 Wireless Headphones   ✅ Connected\n"
-                "  🖱️  Mouse                ✅ Connected\n"
-                "  ⌚ Smartwatch            ⏳ Pairing\n"
-                "  📱 Phone                 ✅ Available\n\n"
-                "Available Devices:\n"
-                "  [1] Keyboard-BT-2024\n"
-                "  [2] Speaker-Home-Pro\n"
-                "  [3] Fitness-Band-X\n\n"
-                "┌─ BT STATUS ───────────────────┐\n"
-                "│ Adapter: ON                   │\n"
-                "│ Discoverable: NO              │\n"
-                "│ Connected: 2 devices          │\n"
-                "│ Range: 10m (Standard)         │\n"
-                "└────────────────────────────────┘\n"
+                "🔵 BLUETOOTH DEVICE MANAGER (live)\n"
+                + "━" * 28 + "\n\n"
+                "Devices:\n" + body
             )
-
             try:
                 self.query_one("#bluetooth-display", Static).update(bt_text)
             except:
                 pass
-
     class TrafficMonitorWidget(Static):
         """Network Traffic & Bandwidth Monitor"""
         def compose(self) -> ComposeResult:
@@ -42780,33 +43348,33 @@ def feature_textual_widget_board(screenshot_path=None):
             self.set_interval(1.0, self._refresh)
 
         def _refresh(self):
-            # Simulate traffic
-            incoming = random.randint(500, 5000)
-            outgoing = random.randint(300, 3000)
-
-            traffic_text = (
-                "📊 REAL-TIME TRAFFIC MONITOR\n"
-                "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n"
-                f"Download: {incoming:>5} KB/s ⬇️\n"
-                f"Upload:   {outgoing:>5} KB/s ⬆️\n"
-                f"Total:    {incoming + outgoing:>5} KB/s\n\n"
-                "Connection Details:\n"
-                "  Interface: eth0\n"
-                "  MTU: 1500 bytes\n"
-                "  Status: Active\n\n"
-                "┌─ BANDWIDTH ───────────────────┐\n"
-                f"│ Usage: {((incoming + outgoing) / 10000 * 100):.1f}% of 10 Mbps      │\n"
-                "│ Peak Today: 8.5 Mbps          │\n"
-                "│ Limit: Unlimited              │\n"
-                f"│ Time: {datetime.now().strftime('%H:%M:%S')}              │\n"
-                "└────────────────────────────────┘\n"
-            )
-
+            down, up = _net_rates()
+            iface = _primary_interface() or "N/A"
+            if down is None:
+                traffic_text = (
+                    "📊 NETWORK TRAFFIC MONITOR (live)\n"
+                    + "━" * 28 + "\n\n"
+                    "Download: N/A\nUpload:   N/A\n\n"
+                    "  psutil not available – install it for live traffic\n"
+                )
+            else:
+                total = down + up
+                traffic_text = (
+                    "📊 NETWORK TRAFFIC MONITOR (live)\n"
+                    + "━" * 28 + "\n\n"
+                    f"Download: {down:>8.1f} KB/s ⬇️\n"
+                    f"Upload:   {up:>8.1f} KB/s ⬆️\n"
+                    f"Total:    {total:>8.1f} KB/s\n\n"
+                    "Connection Details:\n"
+                    f"  Interface: {iface}\n"
+                    f"  Status: {'Active' if _conn_state.get('ok') else 'No internet'}\n\n"
+                    f"Link rate: {total/125.0:7.2f} Mbps\n"
+                    f"Updated: {datetime.now().strftime('%H:%M:%S')}\n"
+                )
             try:
                 self.query_one("#traffic-display", Static).update(traffic_text)
             except:
                 pass
-
     class PyPowerWidget(Static):
         """Python Power Tools & Scripting Environment"""
         def compose(self) -> ComposeResult:
@@ -42856,7 +43424,7 @@ def feature_textual_widget_board(screenshot_path=None):
 
         def _refresh(self):
             downloads_text = (
-                "📥 DOWNLOAD MANAGER\n"
+                "📥 DOWNLOAD MANAGER (SIMULATED)\n"
                 "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n"
                 "Active Downloads:\n"
                 "  📦 package-v1.0.tar.gz    █████░░░░ 65%\n"
@@ -42922,32 +43490,30 @@ def feature_textual_widget_board(screenshot_path=None):
             self.set_interval(1.0, self._refresh)
 
         def _refresh(self):
+            d = _disk_rates()
+            if not d:
+                body = ("Read/Write Operations:\n  Read:  N/A\n  Write: N/A\n\n"
+                        "Throughput:\n  Read:  N/A\n  Write: N/A\n\n"
+                        "  (psutil / disk counters not available)\n")
+            else:
+                body = (
+                    "Read/Write Operations:\n"
+                    f"  Read:  {d['read_ops']:>8.0f} ops/s\n"
+                    f"  Write: {d['write_ops']:>8.0f} ops/s\n"
+                    f"  Total: {d['read_ops']+d['write_ops']:>8.0f} ops/s\n\n"
+                    "Throughput:\n"
+                    f"  Read:  {d['read_mb']:7.2f} MB/s\n"
+                    f"  Write: {d['write_mb']:7.2f} MB/s\n\n"
+                )
             disk_io_text = (
-                "💽 DISK I/O PERFORMANCE\n"
-                "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n"
-                "Read/Write Operations:\n"
-                f"  Read:  {random.randint(5000, 15000):>6} ops/s\n"
-                f"  Write: {random.randint(3000, 10000):>6} ops/s\n"
-                f"  Total: {random.randint(10000, 25000):>6} ops/s\n\n"
-                "Throughput:\n"
-                f"  Read:  {random.randint(50, 150)} MB/s\n"
-                f"  Write: {random.randint(30, 100)} MB/s\n\n"
-                "Top Processes by I/O:\n"
-                "  1. python     (32%)\n"
-                "  2. systemd    (18%)\n"
-                "  3. kernel     (12%)\n\n"
-                "┌─ HEALTH ─────────────────────┐\n"
-                "│ Status: Healthy               │\n"
-                "│ Temp: 35°C                    │\n"
-                "│ SMART: ✅ OK                 │\n"
-                "└────────────────────────────────┘\n"
+                "💽 DISK I/O PERFORMANCE (live)\n"
+                + "━" * 28 + "\n\n" + body +
+                f"🔄 Updated: {datetime.now().strftime('%H:%M:%S')}\n"
             )
-
             try:
                 self.query_one("#diskio-display", Static).update(disk_io_text)
             except:
                 pass
-
     class LogViewerWidget(Static):
         """System & Application Logs Viewer"""
         def compose(self) -> ComposeResult:
@@ -43430,7 +43996,7 @@ def feature_ascii_tube():
         return
 
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("🎛️ ASCII Tube — YouTube in terminal (ASCII + audio)")
         print(" • Enter YouTube URL (https://...), or a search query to find videos.")
         print(" • Type 'q' or blank to return to Media menu.")
@@ -43451,7 +44017,7 @@ def feature_ascii_tube():
         print(f"🔎 Searching YouTube for: {qry} (this may take a moment)")
         results = _youtube_search(qry, limit=12)
         if not results:
-            print("[!] No results — try a different query or ensure network access.")
+            print(f"[!] Results: {OFFLINE_MESSAGE}" if _known_offline() else "[!] No results — try a different query or ensure network access.")
             input("\n[ ⌨️ Press Enter to continue... ]")
             continue
 
@@ -44452,7 +45018,12 @@ def feature_microphoney_menu():
 
 try:
     # begin pasted asciiplayer18.py content
-    import cv2
+    try:
+        import cv2
+        _ASCIIP_CV2 = True
+    except Exception:
+        cv2 = None
+        _ASCIIP_CV2 = False
     import os as _asciip_os
     import sys as _asciip_sys
     import time as _asciip_time
@@ -44593,7 +45164,7 @@ try:
     def _asciip_reset_terminal():
         try:
             _asciip_sys.stdout.write("\033[?25h\033[0m")
-            if _asciip_os.name != 'nt':
+            if _asciip_os.name != 'nt' and _asciip_sys.stdin.isatty():
                 try: _asciip_os.system("stty sane")
                 except: pass
             _asciip_sys.stdout.flush()
@@ -44693,7 +45264,128 @@ try:
                 idx = int(cmd[1:]) if cmd.startswith('f') else int(cmd)
                 if idx < len(files): return str(files[idx])
 
+    def _asciip_ffmpeg_exe():
+        exe = _asciip_shutil.which('ffmpeg')
+        if exe:
+            return exe
+        try:
+            import imageio_ffmpeg
+            return imageio_ffmpeg.get_ffmpeg_exe()
+        except Exception:
+            return None
+
+    def _asciip_play_video_ffmpeg(video_path):
+        """Play a video as ASCII using ffmpeg (used when OpenCV is not installed)."""
+        ffmpeg = _asciip_ffmpeg_exe()
+        if not ffmpeg:
+            print("\n[!] ASCII playback needs OpenCV or ffmpeg, and neither was found.")
+            print("    Install one:  pip install opencv-python   (or)   pip install imageio-ffmpeg")
+            if _asciip_shutil.which('ffplay'):
+                print("    Playing audio only via ffplay (Ctrl+C to stop)...")
+                try:
+                    _asciip_subprocess.run(['ffplay', '-nodisp', '-autoexit', '-loglevel', 'quiet', video_path])
+                except Exception:
+                    pass
+            _asciip_time.sleep(1.5)
+            return
+        try:
+            cols, rows = _asciip_os.get_terminal_size()
+        except Exception:
+            cols, rows = 80, 24
+        cols = max(20, cols); rows = max(2, rows - 1)
+        fps = 15
+        raw_style = ASCII_STYLES[CURRENT_STYLE_KEY][1]
+        if raw_style == "RANDOM_GLOBAL":
+            chars = list(_asciip_get_chaos_chars_global())
+        elif raw_style == "RANDOM_LOCAL":
+            chars = list(_asciip_get_chaos_chars_local())
+        else:
+            chars = list(raw_style)
+        if len(chars) < 2:
+            chars = list(" .:-=+*#%@")
+        c_len = len(chars)
+        cmd = [ffmpeg, '-loglevel', 'quiet', '-i', video_path,
+               '-vf', 'scale=%d:%d:flags=fast_bilinear' % (cols, rows), '-r', str(fps),
+               '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']
+        try:
+            proc = _asciip_subprocess.Popen(cmd, stdout=_asciip_subprocess.PIPE,
+                                            stderr=_asciip_subprocess.DEVNULL)
+        except Exception as exc:
+            print("\n[!] Could not start ffmpeg: %s" % exc)
+            _asciip_time.sleep(1.5); return
+        audio_proc = _asciip_start_audio_process(video_path)
+        pb = _ASCIIP_PlaybackState()
+
+        def _input_thread():
+            if _asciip_os.name == 'nt':
+                import msvcrt
+                while not pb.quit_to_menu:
+                    if msvcrt.kbhit():
+                        ch = msvcrt.getch().decode('utf-8', errors='ignore').lower()
+                        if ch == 'q': pb.quit_to_menu = True
+                        elif ch == ' ': pb.paused = not pb.paused
+                    _asciip_time.sleep(0.01)
+            else:
+                import tty, termios, select as _sel
+                try:
+                    if not _asciip_sys.stdin.isatty():
+                        return
+                    fd = _asciip_sys.stdin.fileno()
+                    old = termios.tcgetattr(fd)
+                except Exception:
+                    return  # no usable terminal for key input; playback still runs
+                try:
+                    tty.setcbreak(fd)
+                    while not pb.quit_to_menu:
+                        if _sel.select([_asciip_sys.stdin], [], [], 0.1)[0]:
+                            ch = _asciip_sys.stdin.read(1).lower()
+                            if ch == 'q': pb.quit_to_menu = True
+                            elif ch == ' ': pb.paused = not pb.paused
+                finally:
+                    try: termios.tcsetattr(fd, termios.TCSADRAIN, old)
+                    except Exception: pass
+
+        _asciip_threading.Thread(target=_input_thread, daemon=True).start()
+        _asciip_sys.stdout.write("\033[?25l")
+        frame_bytes = cols * rows * 3
+        delay = 1.0 / fps
+        try:
+            while not pb.quit_to_menu:
+                if pb.paused:
+                    _asciip_time.sleep(0.1); continue
+                t0 = _asciip_time.time()
+                buf = proc.stdout.read(frame_bytes)
+                if not buf or len(buf) < frame_bytes:
+                    break
+                out = ["\033[H"]
+                i = 0
+                for _y in range(rows):
+                    line = []
+                    for _x in range(cols):
+                        r = buf[i]; g = buf[i + 1]; b = buf[i + 2]; i += 3
+                        lum = (r * 299 + g * 587 + b * 114) // 1000
+                        line.append("\033[38;2;%d;%d;%dm%s" % (r, g, b, chars[(lum * (c_len - 1)) // 255]))
+                    out.append("".join(line))
+                _asciip_sys.stdout.write("\n".join(out))
+                _asciip_sys.stdout.write("\033[0m")
+                _asciip_sys.stdout.flush()
+                dt = _asciip_time.time() - t0
+                if dt < delay:
+                    _asciip_time.sleep(delay - dt)
+        finally:
+            try: proc.terminate()
+            except Exception: pass
+            try:
+                if audio_proc: audio_proc.terminate()
+            except Exception: pass
+            try:
+                _asciip_sys.stdout.write("\033[?25h\033[0m"); _asciip_sys.stdout.flush()
+            except Exception: pass
+            _asciip_reset_terminal()
+
     def _asciip_play_video(video_path):
+        if not _ASCIIP_CV2:
+            return _asciip_play_video_ffmpeg(video_path)
         pb = _ASCIIP_PlaybackState()
         cap = cv2.VideoCapture(video_path)
         player = _asciip_MediaPlayer(video_path) if _ASCIIP_AUDIO_SUPPORT else None
@@ -44800,14 +45492,33 @@ try:
                 pass
             _asciip_reset_terminal()
 
-except Exception:
-    # If inlining fails for any reason, provide a minimal stub
+except Exception as _asciip_import_error:
+    # If inlining fails for any reason, define complete safe stubs so the
+    # menu degrades with a clear message instead of crashing.
+    import os as _asciip_os
+    import sys as _asciip_sys
+    import time as _asciip_time
+    _ASCIIP_CV2 = False
+    ASCII_STYLES = {"1": ("classic", " .:-=+*#%@")}
+    CURRENT_STYLE_KEY = "1"
+
+    def _asciip_reset_terminal():
+        try:
+            _asciip_sys.stdout.write("\033[?25h\033[0m"); _asciip_sys.stdout.flush()
+        except Exception:
+            pass
+
+    def _asciip_play_sound(filename=None):
+        pass
+
     def _asciip_advanced_browser():
-        print("Ascii player features unavailable in this environment.")
+        print("ASCII player is unavailable in this environment (%s)." % _asciip_import_error)
+        print("Install OpenCV or ffmpeg to enable it:  pip install opencv-python  (or)  pip install imageio-ffmpeg")
         return None
 
     def _asciip_play_video(path):
-        print("Ascii player playback unavailable.")
+        print("ASCII player playback is unavailable in this environment.")
+        print("Install OpenCV or ffmpeg to enable it:  pip install opencv-python  (or)  pip install imageio-ffmpeg")
 
 def asciiplayer_run():
     """Public entrypoint to run the inlined asciiplayer menu."""
@@ -45174,7 +45885,7 @@ def _enhanced_disk_summary(state):
 def _enhanced_network_summary(state):
     host = socket.gethostname()
     try:
-        ip = socket.gethostbyname(host)
+        ip = _local_ip()
     except Exception:
         ip = "unknown"
     net = psutil.net_io_counters()
@@ -48734,7 +49445,7 @@ def feature_tactical_center():
             print(f"{COLORS['1'][0]}❌ Could not activate {filename}: {exc}{RESET}")
 
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("🎯 TACTICAL CENTER")
         print("\n" + BOLD + "Embedded subsystem status:" + RESET)
         print(f"  Tactical script:    {'✅ READY' if os.path.isfile(tactical_path) else '❌ MISSING'}")
@@ -48753,7 +49464,7 @@ def feature_tactical_center():
         if choice == '0':
             return
         elif choice == '1':
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("📡 TACTICAL MODULE STATUS")
             try:
                 spec = importlib.util.spec_from_file_location("pythonos_tactical_center", tactical_path)
@@ -49990,7 +50701,7 @@ def _fmt_pct(val):
 
 def feature_enhanced_display_mode():
     """Enhanced Display Mode - 600% enhancement with live dashboards and app suite."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🎨 Enhanced Display Mode - 600% Suite")
 
     print(f"\n{BOLD}System Resource Monitor Options:{RESET}")
@@ -50661,7 +51372,7 @@ def feature_enhanced_display_suite():
         def _app_security_pulse(self):
             try:
                 host = socket.gethostname()
-                ip = socket.gethostbyname(host)
+                ip = _local_ip()
                 users = psutil.users()
                 lines = [
                     f"Security Status:",
@@ -51530,6 +52241,9 @@ Press Enter to launch"""
                     lines.append("  Install: pip install requests")
                     return "Weather Live", "\n".join(lines)
                 try:
+                    if not _internet_available():
+                        lines += [f"  Current:  {OFFLINE_MESSAGE}", "  Detailed: N/A"]
+                        return "Weather Live", "\n".join(lines)
                     # Try wttr.in for quick weather
                     resp = requests.get("https://wttr.in/?format=%l:+%c+%t+%h+%w", timeout=5)
                     if resp.status_code == 200 and resp.text.strip():
@@ -51649,7 +52363,7 @@ Press Enter to launch"""
 def run_unified_dashboard(return_to_classic=False):
     """Launch the Unified Command Dashboard as the third interface option."""
     if not _ensure_textual_imports():
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print(f"{COLORS['1'][0]}ERROR: Textual failed to load!{RESET}")
         if _TEXTUAL_IMPORT_ERROR:
             print(f"Reason: {_TEXTUAL_IMPORT_ERROR}")
@@ -52020,14 +52734,14 @@ def run_pytextos(return_to_classic=False):
     # treat that situation as a failure and immediately restart in classic
     # command center so the user still has a usable menu.
     if not PSUTIL_AVAILABLE or psutil is None:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print(f"{COLORS['3'][0]}WARNING: psutil missing, falling back to classic view{RESET}")
         time.sleep(1)
         _set_display_mode("classic")
         return run_classic_command_center()
 
     if not _ensure_textual_imports():
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print(f"{COLORS['1'][0]}ERROR: Textual failed to load!{RESET}")
         if _TEXTUAL_IMPORT_ERROR:
             print(f"Reason: {_TEXTUAL_IMPORT_ERROR}")
@@ -52628,15 +53342,15 @@ def run_pytextos(return_to_classic=False):
                 lines.append("")
                 # Weather section
                 try:
-                    w = get_weather_data() or {}
-                    city = w.get('city', 'Unknown')
+                    w = weather_snapshot()
+                    city = w.get('city', NA)
                     temp = w.get('temp', 'N/A')
                     icon = w.get('icon', '')
                     feels = w.get('feels', 'N/A')
                     humidity = w.get('humidity', 'N/A')
                     wind = w.get('wind', 'N/A')
-                    lines.append(f"  {city}  {icon} {temp}°C (feels {feels})")
-                    lines.append(f"  Humidity: {humidity}%   Wind: {wind}")
+                    lines.append(f"  {city}  {icon} {temp} (feels {feels})")
+                    lines.append(f"  Humidity: {humidity}   Wind: {wind}")
                 except Exception:
                     lines.append("  Weather data unavailable")
                 lines.append("")
@@ -52644,9 +53358,13 @@ def run_pytextos(return_to_classic=False):
                 try:
                     import random
                     hour = datetime.now().hour
-                    congestion = random.randint(0, 100)
-                    lines.append(f"  Traffic congestion estimate: {congestion}%")
-                    recs = traffic_optimizer.get_traffic_recommendations(hour, icon, congestion)
+                    if _known_offline():
+                        lines.append(f"  Traffic congestion estimate: {OFFLINE_MESSAGE}")
+                        recs = []
+                    else:
+                        congestion = random.randint(0, 100)
+                        lines.append(f"  Traffic congestion estimate: {congestion}% (simulated)")
+                        recs = traffic_optimizer.get_traffic_recommendations(hour, icon, congestion)
                     for r in recs:
                         lines.append(f"    {r}")
                 except Exception:
@@ -52700,8 +53418,8 @@ def run_pytextos(return_to_classic=False):
                 lines.append("═" * 80)
                 lines.append("")
                 try:
-                    cryptos = get_crypto_prices()
-                    metals = get_metal_prices()
+                    cryptos = crypto_snapshot()
+                    metals = metals_snapshot()
                     # crypto section
                     btc = cryptos.get("bitcoin", {})
                     eth = cryptos.get("ethereum", {})
@@ -52709,8 +53427,8 @@ def run_pytextos(return_to_classic=False):
                     btc_change = btc.get('change_24h')
                     eth_price = eth.get('price', 'N/A')
                     eth_change = eth.get('change_24h')
-                    lines.append(f"  BTC ${btc_price}{(' ({:+.2f}% )'.format(btc_change) if btc_change is not None else '')}")
-                    lines.append(f"  ETH ${eth_price}{(' ({:+.2f}% )'.format(eth_change) if eth_change is not None else '')}")
+                    lines.append(f"  BTC {'$' if btc_price != NA else ''}{btc_price}{(' ({:+.2f}% )'.format(btc_change) if btc_change is not None else '')}")
+                    lines.append(f"  ETH {'$' if eth_price != NA else ''}{eth_price}{(' ({:+.2f}% )'.format(eth_change) if eth_change is not None else '')}")
                     lines.append("")
                     # metals section
                     for metal in ("gold","silver","copper","platinum","palladium","rhodium"):
@@ -52821,7 +53539,7 @@ def run_pytextos(return_to_classic=False):
             run_classic_command_center()
 
     except Exception as e:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print(f"{COLORS['1'][0]}ERROR in PyTextOS:{RESET}")
         print(f"{str(e)}\n")
         print("Falling back to classic Command Center...")
@@ -52838,7 +53556,7 @@ def feature_command_history_search():
     global COMMAND_HISTORY
 
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("🕐 Command History & Search")
 
         print(f"\n{BOLD}History Management:{RESET}")
@@ -52978,7 +53696,7 @@ def feature_keyboard_shortcuts_cheatsheet():
     global KEYBOARD_SHORTCUTS
 
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("⌨️ Keyboard Shortcuts Cheat Sheet")
 
         if KEYBOARD_SHORTCUTS is None:
@@ -53004,7 +53722,7 @@ def feature_keyboard_shortcuts_cheatsheet():
             break
         elif choice == 'A':
             # Show all shortcuts
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("⌨️ All Keyboard Shortcuts")
             print(KEYBOARD_SHORTCUTS.get_all_shortcuts_formatted())
             input(f"\n{BOLD}[ Press Enter to continue... ]{RESET}")
@@ -53037,7 +53755,7 @@ def feature_keyboard_shortcuts_cheatsheet():
             category = categories[int(choice) - 1]
             shortcut_list = shortcuts[category]
 
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header(f"⌨️ {category.upper()} Shortcuts")
 
             print(f"\n{BOLD}Available Shortcuts:{RESET}\n")
@@ -53139,7 +53857,7 @@ For help: {script_path}
 def _download_experimental_from_web():
     """Download experimental pythonOS version from web."""
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("⬇️ Download Experimental pythonOS")
 
         print(f"\n{BOLD}Select clone method:{RESET}")
@@ -53457,7 +54175,7 @@ def _update_from_web():
 def feature_update_system():
     """Update pythonOS from GitHub and other sources."""
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("📦 pythonOS Update Center")
 
         print(f"\n{BOLD}Current Version:{RESET} pythonOScmd200")
@@ -53571,7 +54289,7 @@ def run_minimal_classic_command_center():
         pass
 
     while True:
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print(f"{BOLD}=== Classic Command Center (Minimal) ==={RESET}\n")
         for i, (key, meta) in enumerate(COMMAND_CENTER_ACTIONS, 1):
             title = meta.get("title", key)
@@ -53629,9 +54347,13 @@ def run_classic_command_center():
         except Exception as e:
             print(f"⚠️ Plugin system initialization error: {e}")
 
+    _quiet_console_logging()
+
     while True:
         stop_clock = True
-        os.system('cls' if os.name == 'nt' else 'clear')
+        # Draw the whole screen off-line, then show it in one go.
+        _begin_frame()
+        _clear_screen()
         current_dt = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         print_header("🆔 System Identity", extra_info=f"| 🕒 {current_dt}")
         if not mini_view:
@@ -53705,7 +54427,7 @@ def run_classic_command_center():
 
             print_header("🔍 Advanced Hardware Probing")
             try:
-                gpus = GPUtil.getGPUs()
+                gpus = _cached_gpus()
                 if not gpus: print("🎮 GPU:              N/A (No Discrete GPU)")
                 for g in gpus:
                     gt = (g.temperature * 9/5) + 32 if temp_unit == "F" else g.temperature
@@ -53757,7 +54479,7 @@ def run_classic_command_center():
             print_header("🌐 Network & IDs")
             hostname = socket.gethostname()
             print(f"📛 Hostname:         {hostname}")
-            try: print(f"📍 Local IP:         {socket.gethostbyname(hostname)}")
+            try: print(f"📍 Local IP:         {_local_ip()}")
             except: print("📍 Local IP:          Unknown")
             mac = ':'.join(['{:02x}'.format((uuid.getnode() >> ele) & 0xff) for ele in range(0,8*6,8)][::-1])
             print(f"🆔 MAC Address:     {mac}")
@@ -53794,6 +54516,10 @@ def run_classic_command_center():
                 pyai_tag = f"{BOLD}{COLORS['2'][1]}pyA.I.{RESET}{BOLD}{COLORS['7'][0]} Linked{RESET} "
             else:
                 pyai_tag = ""
+            # The first time, give prices that are already on their way a moment.
+            if not _known_offline() and crypto_cache["last_update"] == 0.0:
+                crypto_snapshot()
+                _refresh_state["crypto"]["done"].wait(0.8)
             # Display REPORT COMPLETE with live BTC/ETH + metals tickers (right-aligned)
             try:
                 crypto_str = _format_crypto_ticker_short()
@@ -53813,9 +54539,12 @@ def run_classic_command_center():
                 print(left + (" " * gap) + combined_str)
             else:
                 print(left + "  " + combined_str)
+            if _known_offline():
+                print(f"{COLORS['4'][0]}📴 OFFLINE - weather, prices and other internet data show N/A until you reconnect.{RESET}")
 
         if display_mode == "enhanced":
             stop_clock = True
+            _end_frame()
             feature_enhanced_display_mode()
             continue
 
@@ -53987,7 +54716,7 @@ def autonomous_optimizer_daemon():
             # offline machine would spawn (and fail) a new weather-fetch
             # thread every 10 seconds forever, spamming the console.
             if weather_cache["temp"] == "N/A" and _internet_available():
-                threading.Thread(target=get_weather_data, daemon=True).start()
+                weather_snapshot()
 
         except Exception:
             pass
@@ -54098,7 +54827,7 @@ def start_autonomous_monitor():
     animation_thread.start()
 
     # Clear screen and position content below animation
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
 
     # Position cursor and display prompt text (animation will run above)
     # Print spacing and text, then move cursor to input position
@@ -54116,7 +54845,7 @@ def start_autonomous_monitor():
     time.sleep(0.1)  # Give animation time to stop
 
     # Clear screen after animation stops
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
 
     if choice == 'y':
         def optimizer_logic():
@@ -54191,12 +54920,12 @@ def _bootstrap_classic_stack():
     except Exception as e:
         print(f"Warning: Failed to initialize command history/shortcuts: {e}")
 
+    # Runs while the welcome screen is up, so the menu opens with data.
+    _background_refresh("prefetch", _prefetch_live_data)
+    # Scanning all processes takes a second or more on Windows.
+    _background_refresh("heuristics", apply_heuristic_intelligence)
     try:
         start_autonomous_monitor()
-    except Exception:
-        pass
-    try:
-        apply_heuristic_intelligence()
     except Exception:
         pass
 
@@ -54389,7 +55118,7 @@ def feature_media_scanner_integrated():
 
     page_limit = 10
     for start in range(0, len(results), page_limit):
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("📁 Media Assets Found", extra_info=f"Page {int(start/page_limit)+1}")
         chunk = results[start:start+page_limit]
 
@@ -54443,7 +55172,7 @@ def smart_path_finder(filename):
 
 def shell_bridge():
     """Bypasses OS logic to talk directly to the System Kernel."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    _clear_screen()
     print_header("🐚 KERNEL SHELL BRIDGE", extra_info="Type 'exit' to return")
     while True:
         cwd = os.getcwd()
@@ -54670,7 +55399,7 @@ class FeatureFailsafe:
         try:
             fallback_func = globals().get(fallback_key)
             if fallback_func and callable(fallback_func):
-                os.system('cls' if os.name == 'nt' else 'clear')
+                _clear_screen()
                 print_header(f"⚠️  FAILSAFE ACTIVATED")
                 print(f"\n{COLORS['4'][0]}Primary feature '{feature_key}' encountered an error.{RESET}")
                 print(f"Falling back to: {fallback_key}\n")
@@ -54684,7 +55413,7 @@ class FeatureFailsafe:
 
     def _emergency_failsafe(self, feature_key, primary_error, fallback_error):
         """Last resort: return to classic command center"""
-        os.system('cls' if os.name == 'nt' else 'clear')
+        _clear_screen()
         print_header("🚨 EMERGENCY FAILSAFE ACTIVATED")
         print(f"\n{COLORS['1'][0]}CRITICAL: Both primary and fallback features failed!{RESET}\n")
         print(f"Primary Feature: {feature_key}")
@@ -54724,7 +55453,7 @@ def run_classic_command_center_safe():
 
     while True:
         try:
-            os.system('cls' if os.name == 'nt' else 'clear')
+            _clear_screen()
             print_header("🎛️  COMMAND CENTER - FAILSAFE ENABLED")
             print(f"\n{COLORS['2'][0]}✅ Failsafe Protection: ACTIVE{RESET}\n")
 
@@ -55379,3 +56108,12 @@ if __name__ == '__main__':
 # 2-5-17 Added Graphing Calculator and ASCII Plotting
 # 2-5-16 Added Earth & Moon Animation
 # 9-6-26 Enabled Tactical and Sat Fix
+# Version 26.1 - Offline support & performance
+# Loads with or without internet; internet data shows N/A when there is no connection
+# and comes back by itself. Weather and prices load in the background, the menu is drawn
+# in one step, and the live status line stays on one row.
+# Version 26.2 - Dashboards show real system readings (CPU/RAM/disk/network, Wi-Fi,
+# Bluetooth, latency, calendar, weather) or are clearly labelled SIMULATED.
+# Version 26.3 - Media: ASCII player no longer requires OpenCV. It now plays via
+# ffmpeg (a portable ffmpeg is bundled), and degrades to a clear message if neither
+# OpenCV nor ffmpeg is present, instead of crashing with 'module not available'.
