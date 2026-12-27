@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """pythonOScmd - Unified Terminal Operating System."""
 
-__version__ = "26.8"  # v26.8: version number shown after the name and in the status labels
+__version__ = "27.1"  # v27.1: corrected download/install subsystem + shared installer
 __all__ = ["PythonOSCore", "setup_logger", "initialize_core", "run_pytextos", "run_classic_command_center", "extract_embedded_files"]
 
 ################################################################################
@@ -11,7 +11,7 @@ __all__ = ["PythonOSCore", "setup_logger", "initialize_core", "run_pytextos", "r
 # Author: Ahmed Sayyed
 # Incantation: "By the power of Python, I summon forth the Terminal OS! Let it be a realm of endless possibilities, where code and creativity intertwine. May it run with the speed of light and the wisdom of ages. So mote it be!"
 # Incantation: "Dragonclaw Suche Orangatang DiluteChimp Crypto Washington Adam Religion Precession Python Terminal OS.
-# Version: pythonOScmd26.8
+# Version: pythonOScmd27.1
 # Description: Terminal OS with monitoring, security tools, media capabilities, Communitatio Pen and Defence tools.
 # What if the OS can be like a game and a learning experience Like a terminal-based T.V. with all the features you could want?
 # TABLE OF CONTENTS:
@@ -600,8 +600,422 @@ DATA_DIR = os.path.join(SCRIPT_DIR, "pythonOS_data")
 LOCAL_PYTHON_PACKAGES = os.path.join(DATA_DIR, "python_packages")
 # ensure directories exist and are on path
 os.makedirs(LOCAL_PYTHON_PACKAGES, exist_ok=True)
-if LOCAL_PYTHON_PACKAGES not in sys.path:
-    sys.path.insert(0, LOCAL_PYTHON_PACKAGES)
+# v27.1: load optional add-on packages AFTER the bundled ones (append, not
+# insert) so a shipped add-on folder can only fill gaps and never override
+# PythonOS's own copies. A plain python_packages folder next to the script is
+# also honoured, for packs shipped beside the .py.
+for _addon_dir in (LOCAL_PYTHON_PACKAGES, os.path.join(SCRIPT_DIR, "python_packages")):
+    try:
+        if (_addon_dir == LOCAL_PYTHON_PACKAGES or os.path.isdir(_addon_dir)) and _addon_dir not in sys.path:
+            sys.path.append(_addon_dir)
+    except Exception:
+        pass
+
+
+# v27.1 standard-library stand-ins (activate only when the real package is absent)
+def _mk_requests_shim():
+    """A tiny urllib-backed 'requests' so the plain .py can fetch over HTTP(S)."""
+    import types, json as _json
+    import urllib.request as _ur, urllib.parse as _up, urllib.error as _ue, ssl as _ssl
+    mod = types.ModuleType("requests")
+    exc = types.ModuleType("requests.exceptions")
+    sessions = types.ModuleType("requests.sessions")
+    models = types.ModuleType("requests.models")
+
+    class RequestException(Exception):
+        pass
+
+    class HTTPError(RequestException):
+        pass
+
+    class ConnectionError(RequestException):
+        pass
+
+    class Timeout(RequestException):
+        pass
+
+    exc.RequestException = RequestException
+    exc.HTTPError = HTTPError
+    exc.ConnectionError = ConnectionError
+    exc.Timeout = Timeout
+
+    class Response:
+        def __init__(self, content=b"", status=0, url="", headers=None):
+            self.content = content
+            self.status_code = status
+            self.url = url
+            self.headers = headers or {}
+            self.encoding = "utf-8"
+
+        @property
+        def text(self):
+            try:
+                return self.content.decode(self.encoding, "replace")
+            except Exception:
+                return self.content.decode("utf-8", "replace")
+
+        def json(self, **kw):
+            return _json.loads(self.text)
+
+        @property
+        def ok(self):
+            return 200 <= self.status_code < 400
+
+        def raise_for_status(self):
+            if self.status_code and self.status_code >= 400:
+                raise HTTPError(f"HTTP {self.status_code} for {self.url}")
+
+        def iter_content(self, chunk_size=8192, **kw):
+            data = self.content
+            step = chunk_size or 8192
+            for i in range(0, len(data), step):
+                yield data[i:i + step]
+
+        def iter_lines(self, **kw):
+            for line in self.text.splitlines():
+                yield line
+
+        def close(self):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def _http(method, url, params=None, data=None, json=None, headers=None,
+              timeout=30, allow_redirects=True, stream=False, verify=True,
+              auth=None, cookies=None, **kw):
+        if params:
+            url = url + ("&" if "?" in url else "?") + _up.urlencode(params)
+        body = None
+        hdrs = dict(headers or {})
+        if json is not None:
+            body = _json.dumps(json).encode()
+            hdrs.setdefault("Content-Type", "application/json")
+        elif data is not None:
+            if isinstance(data, dict):
+                body = _up.urlencode(data).encode()
+            elif isinstance(data, str):
+                body = data.encode()
+            else:
+                body = data
+        hdrs.setdefault("User-Agent", "pythonOScmd/stdlib")
+        req = _ur.Request(url, data=body, headers=hdrs, method=method.upper())
+        try:
+            ctx = _ssl.create_default_context()
+            if not verify:
+                ctx.check_hostname = False
+                ctx.verify_mode = _ssl.CERT_NONE
+            r = _ur.urlopen(req, timeout=timeout, context=ctx)
+            return Response(r.read(), getattr(r, "status", 200) or 200, url, dict(r.headers))
+        except _ue.HTTPError as e:
+            try:
+                payload = e.read()
+            except Exception:
+                payload = b""
+            return Response(payload, e.code, url, dict(getattr(e, "headers", {}) or {}))
+        except _ue.URLError as e:
+            if isinstance(getattr(e, "reason", None), (TimeoutError,)) or "timed out" in str(e).lower():
+                raise Timeout(str(e))
+            raise ConnectionError(str(e))
+        except Exception as e:
+            raise ConnectionError(str(e))
+
+    class Session:
+        def __init__(self):
+            self.headers = {}
+            self.params = {}
+
+        # All traffic funnels through here so the offline guard can wrap it.
+        def request(self, method, url, *args, **kwargs):
+            h = dict(self.headers)
+            h.update(kwargs.pop("headers", None) or {})
+            kwargs["headers"] = h
+            return _http(method, url, *args, **kwargs)
+
+        def get(self, u, **k):
+            return self.request("GET", u, **k)
+
+        def post(self, u, **k):
+            return self.request("POST", u, **k)
+
+        def head(self, u, **k):
+            return self.request("HEAD", u, **k)
+
+        def put(self, u, **k):
+            return self.request("PUT", u, **k)
+
+        def delete(self, u, **k):
+            return self.request("DELETE", u, **k)
+
+        def close(self):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def request(method, url, **kw):
+        return Session().request(method, url, **kw)
+
+    def get(url, **kw):
+        return request("GET", url, **kw)
+
+    def post(url, **kw):
+        return request("POST", url, **kw)
+
+    def head(url, **kw):
+        return request("HEAD", url, **kw)
+
+    def put(url, **kw):
+        return request("PUT", url, **kw)
+
+    def delete(url, **kw):
+        return request("DELETE", url, **kw)
+
+    sessions.Session = Session
+    models.Response = Response
+    mod.request = request
+    mod.get = get
+    mod.post = post
+    mod.head = head
+    mod.put = put
+    mod.delete = delete
+    mod.Response = Response
+    mod.Session = Session
+    mod.session = Session
+    mod.sessions = sessions
+    mod.models = models
+    mod.exceptions = exc
+    mod.RequestException = RequestException
+    mod.HTTPError = HTTPError
+    mod.ConnectionError = ConnectionError
+    mod.Timeout = Timeout
+    mod.__version__ = "0.0-pythonos-stdlib"
+    mod.PYTHONOS_STDLIB_SHIM = True
+    return mod, exc, sessions, models
+
+
+def _mk_psutil_shim():
+    """A defensive urllib/proc-backed 'psutil' for basic system readings.
+
+    Real values for memory / swap / cpu / disk / boot time; the rarely-used
+    calls degrade to empty/zero instead of raising, so no screen crashes.
+    """
+    import types, collections, time as _t
+    mod = types.ModuleType("psutil")
+    VM = collections.namedtuple("svmem", "total available percent used free")
+    SW = collections.namedtuple("sswap", "total used free percent sin sout")
+    DU = collections.namedtuple("sdiskusage", "total used free percent")
+    IO = collections.namedtuple("snetio", "bytes_sent bytes_recv packets_sent packets_recv errin errout dropin dropout")
+
+    class _SafeZero(float):
+        def __new__(cls):
+            return super().__new__(cls, 0.0)
+
+        def __getattr__(self, n):
+            return _SafeZero()
+
+        def __call__(self, *a, **k):
+            return _SafeZero()
+
+        def __iter__(self):
+            return iter([])
+
+    def _meminfo():
+        info = {}
+        try:
+            with open("/proc/meminfo") as fh:
+                for ln in fh:
+                    p = ln.split(":")
+                    if len(p) == 2:
+                        info[p[0].strip()] = int(p[1].strip().split()[0]) * 1024
+        except Exception:
+            pass
+        return info
+
+    def virtual_memory():
+        try:
+            if os.name == "posix" and os.path.exists("/proc/meminfo"):
+                m = _meminfo()
+                total = m.get("MemTotal", 0)
+                avail = m.get("MemAvailable", m.get("MemFree", 0))
+                used = max(total - avail, 0)
+                pct = round(used / total * 100, 1) if total else 0.0
+                return VM(total, avail, pct, used, avail)
+        except Exception:
+            pass
+        return VM(0, 0, 0.0, 0, 0)
+
+    def swap_memory():
+        try:
+            m = _meminfo()
+            total = m.get("SwapTotal", 0)
+            free = m.get("SwapFree", 0)
+            used = max(total - free, 0)
+            pct = round(used / total * 100, 1) if total else 0.0
+            return SW(total, used, free, pct, 0, 0)
+        except Exception:
+            return SW(0, 0, 0, 0.0, 0, 0)
+
+    _cpu_prev = [None]
+
+    def _read_stat():
+        try:
+            parts = open("/proc/stat").readline().split()[1:]
+            vals = [int(x) for x in parts]
+            idle = vals[3] + (vals[4] if len(vals) > 4 else 0)
+            return sum(vals), idle
+        except Exception:
+            return None
+
+    def cpu_percent(interval=None, percpu=False, *a, **k):
+        val = 0.0
+        try:
+            if os.name == "posix" and os.path.exists("/proc/stat"):
+                if interval and interval > 0:
+                    a1 = _read_stat(); _t.sleep(interval); a2 = _read_stat()
+                else:
+                    a1 = _cpu_prev[0]; a2 = _read_stat(); _cpu_prev[0] = a2
+                if a1 and a2:
+                    dt = a2[0] - a1[0]; di = a2[1] - a1[1]
+                    val = round((1 - di / dt) * 100, 1) if dt > 0 else 0.0
+        except Exception:
+            val = 0.0
+        return [val] if percpu else val
+
+    def cpu_count(logical=True):
+        try:
+            return os.cpu_count() or 1
+        except Exception:
+            return 1
+
+    def disk_usage(path="/"):
+        try:
+            import shutil as _sh
+            u = _sh.disk_usage(path)
+            pct = round(u.used / u.total * 100, 1) if u.total else 0.0
+            return DU(u.total, u.used, u.free, pct)
+        except Exception:
+            return DU(0, 0, 0, 0.0)
+
+    def net_io_counters(pernic=False, *a, **k):
+        empty = IO(0, 0, 0, 0, 0, 0, 0, 0)
+        return {} if pernic else empty
+
+    def boot_time():
+        try:
+            if os.path.exists("/proc/stat"):
+                for ln in open("/proc/stat"):
+                    if ln.startswith("btime"):
+                        return float(ln.split()[1])
+        except Exception:
+            pass
+        return _t.time()
+
+    def cpu_freq(*a, **k):
+        return _SafeZero()
+
+    def disk_io_counters(*a, **k):
+        return _SafeZero()
+
+    def sensors_temperatures(*a, **k):
+        return {}
+
+    def sensors_battery(*a, **k):
+        return None
+
+    def sensors_fans(*a, **k):
+        return {}
+
+    def pids():
+        return []
+
+    def process_iter(*a, **k):
+        return iter([])
+
+    def net_connections(*a, **k):
+        return []
+
+    def net_if_addrs():
+        return {}
+
+    def net_if_stats():
+        return {}
+
+    def disk_partitions(*a, **k):
+        return []
+
+    def users():
+        return []
+
+    def cpu_stats():
+        return _SafeZero()
+
+    class Process:
+        def __init__(self, pid=None):
+            self.pid = pid or 0
+
+        def __getattr__(self, n):
+            return lambda *a, **k: _SafeZero()
+
+    class NoSuchProcess(Exception):
+        pass
+
+    class AccessDenied(Exception):
+        pass
+
+    for _n, _v in list(locals().items()):
+        if _n.startswith("_") or _n in ("types", "collections", "mod"):
+            continue
+        setattr(mod, _n, _v)
+    mod.NoSuchProcess = NoSuchProcess
+    mod.AccessDenied = AccessDenied
+    mod.STATUS_ZOMBIE = "zombie"
+    mod.CONN_LISTEN = "LISTEN"
+    mod.AF_LINK = -1
+    mod.POWER_TIME_UNLIMITED = -1
+    mod.POWER_TIME_UNKNOWN = -2
+    mod.version_info = (0, 0, 0)
+    mod.__version__ = "0.0-pythonos-stdlib"
+    mod.PYTHONOS_STDLIB_SHIM = True
+
+    def _module_getattr(name):
+        return lambda *a, **k: _SafeZero()
+
+    mod.__dict__["__getattr__"] = _module_getattr
+    return mod
+
+
+def _pythonos_install_stdlib_shims():
+    """Register the stand-ins only for packages that are genuinely missing."""
+    try:
+        import requests  # noqa: F401
+    except Exception:
+        try:
+            _rmod, _rexc, _rses, _rmdl = _mk_requests_shim()
+            sys.modules["requests"] = _rmod
+            sys.modules["requests.exceptions"] = _rexc
+            sys.modules["requests.sessions"] = _rses
+            sys.modules["requests.models"] = _rmdl
+        except Exception:
+            pass
+    try:
+        import psutil  # noqa: F401
+    except Exception:
+        try:
+            sys.modules["psutil"] = _mk_psutil_shim()
+        except Exception:
+            pass
+
+
+_pythonos_install_stdlib_shims()
+
+
 
 EMBEDDED_LOGGER_SYSTEM = '''"""
 🔍 Centralized Logging System for PythonOS
@@ -10221,11 +10635,13 @@ def boot_loader():
         if choice == 'y':
             print(f"🚀 Installing: {missing}...")
             try:
-                subprocess.check_call([sys.executable, "-m", "pip", "install", *missing],
-                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                _boot_inst, _boot_fail, _boot_skip = _syn_pip_install_many(sorted(missing))
+                for _bp in list(_boot_inst) + list(_boot_skip):
+                    missing.discard(_bp)
+                if missing:
+                    raise RuntimeError("some packages did not install")
                 print("✅ Setup complete. Launching Application...\n")
                 time.sleep(1)
-                missing.clear()
             except Exception as e:
                 print(f"❌ Auto-install failed. Try running: pip install {' '.join(missing)}")
                 fail_safe = 'y' if OFFLINE_MODE else input("🛡️ Do you want to continue in Safe Mode (mock missing utilities)? (y/n): ").strip().lower()
@@ -13279,12 +13695,12 @@ class UniversalInstallManager:
             elif self.privilege_level == "admin":
                 return ""
             else:
-                # Prompt for password
-                password = getpass.getpass("\033[93m[!] This operation requires elevated privileges.\033[0m\nEnter password: ")
+                # v27.1: never prompt for or store a password. sudo asks for
+                # itself on its own terminal when a command really needs root.
                 if platform.system() == "Windows":
                     return ""  # Windows UAC handled differently
                 else:
-                    return f"echo '{password}' | sudo -S " if password else "sudo "
+                    return "sudo "
         return ""
 
     def install_package(self, package_info, tool_name=""):
@@ -13309,7 +13725,16 @@ class UniversalInstallManager:
 
 
         try:
-            result = os.system(install_cmd)
+            _ip_argv = _syn_split(install_cmd)
+            if _ip_argv:
+                _ip_r = _run_cmd_capture(_ip_argv, shell=False, timeout=1800)
+                result = 0 if getattr(_ip_r, "returncode", 1) == 0 else (getattr(_ip_r, "returncode", 1) or 1)
+                if result != 0:
+                    _ip_tail = _syn_tail(_ip_r)
+                    if _ip_tail:
+                        print(_ip_tail)
+            else:
+                result = 1
             success = result == 0
             msg = f"Installation {'succeeded' if success else 'failed with code ' + str(result)}"
             self._log_install(tool_name, install_cmd, success, msg)
@@ -13345,7 +13770,7 @@ class UniversalInstallManager:
         entry = {
             "timestamp": datetime.now().isoformat(),
             "tool": tool_name,
-            "command": command,
+            "command": _syn_redact_cmd(command),
             "success": success,
             "message": message,
             "os": self.os_info["os_key"],
@@ -23316,162 +23741,12 @@ def feature_threat_intelligence():
     input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
 
 def feature_log_analysis():
-    """SIEM Log Analysis and Pattern Detection"""
-    print_header("📋 Log Analysis & SIEM")
-
-    print(f"{BOLD}Log Analysis Options:{RESET}")
-    print(f" {BOLD}[1]{RESET} 🔍 Analyze Authentication Logs (auth.log)")
-    print(f" {BOLD}[2]{RESET} 🌐 Analyze Web Server Logs (Apache/Nginx)")
-    print(f" {BOLD}[3]{RESET} 🔐 Find Failed Login Attempts")
-    print(f" {BOLD}[4]{RESET} 🌍 Detect Geographic Anomalies")
-    print(f" {BOLD}[5]{RESET} ⏰ Find Unusual Login Times")
-    print(f" {BOLD}[6]{RESET} 📊 Generate Log Statistics")
-    print(f" {BOLD}[7]{RESET} 🔎 Custom Log Search (grep)")
-    print(f" {BOLD}[0]{RESET} ↩️  Return")
-
-    choice = input(f"\n{BOLD}🎯 Select option: {RESET}").strip()
-
-    if choice == '0':
-        return
-    elif choice == '1':
-        log_paths = ['/var/log/auth.log', '/var/log/secure']
-        found_log = None
-        for log_path in log_paths:
-            if os.path.exists(log_path):
-                found_log = log_path
-                break
-
-        if found_log:
-            print(f"\n{COLORS['6'][0]}Analyzing {found_log}...{RESET}")
-            os.system(f"sudo tail -n 50 {found_log}")
-        else:
-            print(f"{COLORS['1'][0]}❌ Auth logs not found{RESET}")
-    elif choice == '2':
-        log_paths = ['/var/log/apache2/access.log', '/var/log/nginx/access.log']
-        print(f"\n{COLORS['6'][0]}Checking web server logs...{RESET}")
-        for log_path in log_paths:
-            if os.path.exists(log_path):
-                print(f"\nFound: {log_path}")
-                os.system(f"sudo tail -n 20 {log_path}")
-    elif choice == '3':
-        print(f"\n{COLORS['6'][0]}Searching for failed login attempts...{RESET}")
-        if os.path.exists('/var/log/auth.log'):
-            os.system("sudo grep 'Failed password' /var/log/auth.log | tail -n 20")
-        elif os.path.exists('/var/log/secure'):
-            os.system("sudo grep 'Failed password' /var/log/secure | tail -n 20")
-        else:
-            print(f"{COLORS['1'][0]}❌ Auth logs not found{RESET}")
-    elif choice == '4':
-        print(f"\n{COLORS['6'][0]}Analyzing geographic patterns...{RESET}")
-        print("Extracting IP addresses from logs...")
-        if os.path.exists('/var/log/auth.log'):
-            os.system("sudo grep 'sshd' /var/log/auth.log | grep -oE '\\b([0-9]{1,3}\\.){3}[0-9]{1,3}\\b' | sort -u | head -n 10")
-    elif choice == '5':
-        print(f"\n{COLORS['6'][0]}Checking login times...{RESET}")
-        os.system("last | head -n 20")
-    elif choice == '6':
-        print(f"\n{COLORS['6'][0]}Generating log statistics...{RESET}")
-        if os.path.exists('/var/log/auth.log'):
-            print("\n📊 Top 10 Event Types:")
-            os.system("sudo awk '{print $5}' /var/log/auth.log | sort | uniq -c | sort -rn | head -n 10")
-    elif choice == '7':
-        log_file = input("📂 Enter log file path: ").strip()
-        if os.path.exists(log_file):
-            pattern = input("🔍 Enter search pattern: ").strip()
-            if pattern:
-                os.system(f"sudo grep '{pattern}' {log_file} | tail -n 30")
-        else:
-            print(f"{COLORS['1'][0]}❌ Log file not found{RESET}")
-
-    input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
+    """Log analysis: sign-ins, web server logs, system errors (Windows and Linux)."""
+    _syn_screen_logs()
 
 def feature_malware_analysis():
-    """Malware Analysis and Reverse Engineering Tools"""
-    print_header("🦠 Malware Analysis Tools")
-
-    print(f"{BOLD}Analysis Tools:{RESET}")
-    print(f" {BOLD}[1]{RESET} 🔍 File Hash Calculator (MD5/SHA256)")
-    print(f" {BOLD}[2]{RESET} 📝 String Analysis (extract strings)")
-    print(f" {BOLD}[3]{RESET} 🔬 File Type Analysis")
-    print(f" {BOLD}[4]{RESET} 🧬 Hexdump Analysis")
-    print(f" {BOLD}[5]{RESET} 📊 Check File with VirusTotal")
-    print(f" {BOLD}[6]{RESET} 🔓 Disassemble Binary (requires objdump)")
-    print(f" {BOLD}[7]{RESET} 🔍 Scan with ClamAV")
-    print(f" {BOLD}[0]{RESET} ↩️  Return")
-
-    choice = input(f"\n{BOLD}🎯 Select option: {RESET}").strip()
-
-    if choice == '0':
-        return
-    elif choice == '1':
-        file_path = input("📂 Enter file path: ").strip()
-        if os.path.exists(file_path):
-            import hashlib
-            print(f"\n{COLORS['6'][0]}Calculating hashes...{RESET}")
-            with open(file_path, 'rb') as f:
-                data = f.read()
-                md5 = hashlib.md5(data).hexdigest()
-                sha256 = hashlib.sha256(data).hexdigest()
-                print(f"\n{BOLD}MD5:{RESET}    {md5}")
-                print(f"{BOLD}SHA256:{RESET} {sha256}")
-        else:
-            print(f"{COLORS['1'][0]}❌ File not found{RESET}")
-    elif choice == '2':
-        file_path = input("📂 Enter file path: ").strip()
-        if os.path.exists(file_path):
-            print(f"\n{COLORS['6'][0]}Extracting strings...{RESET}")
-            os.system(f"strings '{file_path}' | head -n 50")
-        else:
-            print(f"{COLORS['1'][0]}❌ File not found{RESET}")
-    elif choice == '3':
-        file_path = input("📂 Enter file path: ").strip()
-        if os.path.exists(file_path):
-            print(f"\n{COLORS['6'][0]}Analyzing file type...{RESET}")
-            os.system(f"file '{file_path}'")
-            if check_pentest_tool('exiftool'):
-                print(f"\n{BOLD}Metadata:{RESET}")
-                os.system(f"exiftool '{file_path}'")
-        else:
-            print(f"{COLORS['1'][0]}❌ File not found{RESET}")
-    elif choice == '4':
-        file_path = input("📂 Enter file path: ").strip()
-        if os.path.exists(file_path):
-            print(f"\n{COLORS['6'][0]}Hexdump (first 256 bytes):{RESET}")
-            os.system(f"hexdump -C '{file_path}' | head -n 16")
-        else:
-            print(f"{COLORS['1'][0]}❌ File not found{RESET}")
-    elif choice == '5':
-        file_path = input("📂 Enter file path: ").strip()
-        if os.path.exists(file_path):
-            import hashlib
-            with open(file_path, 'rb') as f:
-                sha256 = hashlib.sha256(f.read()).hexdigest()
-            print(f"\n{COLORS['6'][0]}File SHA256:{RESET} {sha256}")
-            print(f"Check on VirusTotal: https://www.virustotal.com/gui/file/{sha256}")
-        else:
-            print(f"{COLORS['1'][0]}❌ File not found{RESET}")
-    elif choice == '6':
-        file_path = input("📂 Enter binary path: ").strip()
-        if os.path.exists(file_path):
-            if check_pentest_tool('objdump'):
-                print(f"\n{COLORS['6'][0]}Disassembling...{RESET}")
-                os.system(f"objdump -d '{file_path}' | head -n 50")
-            else:
-                print(f"{COLORS['1'][0]}❌ objdump not installed{RESET}")
-        else:
-            print(f"{COLORS['1'][0]}❌ File not found{RESET}")
-    elif choice == '7':
-        if check_pentest_tool('clamscan'):
-            target = input("📂 Enter path to scan: ").strip()
-            if os.path.exists(target):
-                print(f"\n{COLORS['6'][0]}Scanning with ClamAV...{RESET}")
-                os.system(f"clamscan -r '{target}'")
-            else:
-                print(f"{COLORS['1'][0]}❌ Path not found{RESET}")
-        else:
-            print(f"{COLORS['1'][0]}❌ ClamAV not installed. Install: sudo apt-get install clamav{RESET}")
-
-    input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
+    """File and malware checks (Windows and Linux)."""
+    _syn_screen_malware()
 
 def feature_devsecops():
     """DevSecOps Integration Tools"""
@@ -23629,29 +23904,8 @@ def feature_pihole_management():
     input(f"\n{BOLD}[ Press Enter to return... ]{RESET}")
 
 def feature_threat_intelligence():
-    """Threat Intelligence & Feeds Management"""
-    print_header("📊 Threat Intelligence")
-    print(f"\n{BOLD}Intelligence Sources:{RESET}")
-    print(f" {BOLD}[1]{RESET} 🌐 VirusTotal Domain Scan")
-    print(f" {BOLD}[2]{RESET} 🔍 Shodan Search")
-    print(f" {BOLD}[3]{RESET} 📡 AlienVault OTX")
-    print(f" {BOLD}[4]{RESET} 🗂️  CVE Database")
-    choice = input(f"\n{BOLD}🎯 Select: {RESET}").strip()
-
-    if choice == '1':
-        domain = input("Enter domain/IP: ").strip()
-        if domain:
-            defence_ai.analyze_threat('RECONNAISSANCE', 'MEDIUM', f'Domain scan: {domain}')
-            print(f"\n{COLORS['2'][0]}Would query: VirusTotal API for {domain}{RESET}")
-    elif choice == '2':
-        query = input("Enter Shodan query: ").strip()
-        if query:
-            print(f"\n{COLORS['2'][0]}Shodan search would be executed for: {query}{RESET}")
-    elif choice == '3':
-        print(f"\n{COLORS['2'][0]}Connected to AlienVault OTX{RESET}")
-    elif choice == '4':
-        print(f"\n{COLORS['2'][0]}CVE Search configured{RESET}")
-    input(f"\n{BOLD}[ Press Enter to return... ]{RESET}")
+    """Threat Intelligence: live VirusTotal, Shodan, AlienVault OTX and CVE lookups."""
+    _syn_screen_intel()
 
 def feature_devsecops():
     """DevSecOps Integration"""
@@ -24097,7 +24351,9 @@ def _pip_install_cmd(package):
     # Use the current Python interpreter so pip is resolved reliably across OS/venvs.
     exe = sys.executable or "python3"
     # Install via the interpreter's pip module (works when 'pip' binary isn't on PATH).
-    return f"{exe} -m pip install --upgrade {package}"
+    # v27.1: quote the interpreter path so spaces (C:\Users\John Smith) survive,
+    # and drop --upgrade so a bundled package is never clobbered.
+    return f'"{exe}" -m pip install {package}' 
 
 def _pip_install_cmds(packages):
     return [_pip_install_cmd(pkg) for pkg in packages]
@@ -24320,6 +24576,21 @@ def safe_install_package(package: str, auto_venv: bool = True, prompt_user: bool
     ``pythonOS_data/python_packages`` directory using ``pip --target``.
     """
     print(f"📥 Installing package: {package} (local={local}, admin_required={require_admin})")
+    # v27.1: never clobber a package already shipped with PythonOS, and never
+    # auto-install the attack/radio/vehicle libraries.
+    _sip_base = package.split("==")[0].split(">=")[0].split("[")[0].strip()
+    if _sip_base.lower() in {x.lower() for x in _SYN_SKIP_INSTALL}:
+        print(f"ℹ️  '{package}' is not auto-installed by PythonOS.")
+        return False
+    if not local and not require_admin:
+        _sip_imp = {"beautifulsoup4": "bs4", "pillow": "PIL", "pyyaml": "yaml",
+                    "python-docx": "docx", "pyserial": "serial", "gputil": "GPUtil",
+                    "python-whois": "whois", "dnspython": "dns", "gitpython": "git",
+                    "python-dateutil": "dateutil"}.get(_sip_base.lower(),
+                    _sip_base.replace("-", "_"))
+        if _sip_imp in _syn_bundled_imports() and _syn_import_ok(_sip_imp):
+            print(f"✅ '{package}' is already included with PythonOS.")
+            return True
 
     # Explicit approval occurs before any elevated command.
     if require_admin and not admin_approved and not _is_admin_privileged():
@@ -24336,7 +24607,7 @@ def safe_install_package(package: str, auto_venv: bool = True, prompt_user: bool
     if require_admin:
         res = _run_elevated_pip_install(package, pip_args)
     else:
-        res = _run_cmd_capture([sys.executable, '-m', 'pip', 'install', '--upgrade'] + pip_args + [package])
+        res = _run_cmd_capture([sys.executable, '-m', 'pip', 'install'] + pip_args + [package])
 
     if res.returncode == 0:
         return True
@@ -24358,24 +24629,32 @@ def safe_install_package(package: str, auto_venv: bool = True, prompt_user: bool
                 print(f"✅ Installed '{package}' via OS package manager.")
                 return True
 
-        # Offer / create a virtual environment as the non-system fallback.
+        # v27.1 non-system fallback: install into PythonOS's own package
+        # folder, which is already on sys.path, so the import actually works
+        # (unlike a throwaway venv the program never loads).
         if auto_venv:
-            if prompt_user:
-                ans = input(f"Create a virtual environment and install '{package}' there? [Y/n]: ").strip().lower()
-                if ans not in ('', 'y', 'yes'):
-                    print("Skipped virtual environment installation.")
-                    return False
-            ok, path = _create_and_install_in_venv(package)
-            if ok:
-                print(f"✅ Installed '{package}' inside virtualenv: {path}")
-                print(f"Activate with: source {path}/bin/activate")
-                return True
-            print("❌ Virtualenv install failed.")
+            try:
+                os.makedirs(LOCAL_PYTHON_PACKAGES, exist_ok=True)
+                if LOCAL_PYTHON_PACKAGES not in sys.path:
+                    sys.path.insert(0, LOCAL_PYTHON_PACKAGES)
+                r2 = _run_cmd_capture([sys.executable, '-m', 'pip', 'install',
+                                       '--target', LOCAL_PYTHON_PACKAGES, package])
+                if getattr(r2, 'returncode', 1) == 0:
+                    import importlib as _il
+                    _il.invalidate_caches()
+                    print(f"✅ Installed '{package}' into PythonOS packages: {LOCAL_PYTHON_PACKAGES}")
+                    return True
+                _lt = _syn_tail(r2)
+                if _lt:
+                    print(_lt)
+            except Exception as _exc:
+                print(f"❌ Local install failed: {_exc}")
 
         print("System package installation was not completed.")
         return False
 
-    print((getattr(res, 'stderr', '') or getattr(res, 'stdout', '') or 'pip install failed').strip().splitlines()[-1])
+    _tail = _syn_tail(res)
+    print(_tail if _tail else 'pip install failed')
     return False
 
 
@@ -25231,19 +25510,19 @@ def _download_center_catalog():
                 "ai": {
             "title": "AI Center Tools (Command Center K)",
             "commands": {
-                "debian": _pip_install_cmds(["openai", "anthropic", "google-generativeai", "requests"]),
-                "kali": _pip_install_cmds(["openai", "anthropic", "google-generativeai", "requests"]),
-                "fedora": _pip_install_cmds(["openai", "anthropic", "google-generativeai", "requests"]),
-                "arch": _pip_install_cmds(["openai", "anthropic", "google-generativeai", "requests"]),
-                "alpine": _pip_install_cmds(["openai", "anthropic", "google-generativeai", "requests"]),
-                "macos": _pip_install_cmds(["openai", "anthropic", "google-generativeai", "requests"]),
+                "debian": _pip_install_cmds(["openai", "anthropic", "google-genai", "requests"]),
+                "kali": _pip_install_cmds(["openai", "anthropic", "google-genai", "requests"]),
+                "fedora": _pip_install_cmds(["openai", "anthropic", "google-genai", "requests"]),
+                "arch": _pip_install_cmds(["openai", "anthropic", "google-genai", "requests"]),
+                "alpine": _pip_install_cmds(["openai", "anthropic", "google-genai", "requests"]),
+                "macos": _pip_install_cmds(["openai", "anthropic", "google-genai", "requests"]),
                 "windows": [
                     "py -m pip install --upgrade openai",
                     "py -m pip install --upgrade anthropic",
-                    "py -m pip install --upgrade google-generativeai",
+                    "py -m pip install --upgrade google-genai",
                     "py -m pip install --upgrade requests"
                 ],
-                "android": _pip_install_cmds(["openai", "anthropic", "google-generativeai", "requests"]),
+                "android": _pip_install_cmds(["openai", "anthropic", "google-genai", "requests"]),
                 "ios": ["# Use a remote host or iSH where available."],
                 "esp32": ["# Use a host computer for these tools."]
             },
@@ -25315,7 +25594,7 @@ def _download_center_catalog():
                     "sudo apt-get install -y pandoc",
                 ] + _pip_install_cmds([
                     "pymupdf",
-                    "PyPDF2",
+                    "pypdf",
                     "python-docx",
                     "ebooklib",
                     "openpyxl",
@@ -25332,7 +25611,7 @@ def _download_center_catalog():
                     "sudo apt-get install -y pandoc",
                 ] + _pip_install_cmds([
                     "pymupdf",
-                    "PyPDF2",
+                    "pypdf",
                     "python-docx",
                     "ebooklib",
                     "openpyxl",
@@ -25348,7 +25627,7 @@ def _download_center_catalog():
                     "sudo dnf install -y pandoc",
                 ] + _pip_install_cmds([
                     "pymupdf",
-                    "PyPDF2",
+                    "pypdf",
                     "python-docx",
                     "ebooklib",
                     "openpyxl",
@@ -25364,7 +25643,7 @@ def _download_center_catalog():
                     "sudo pacman -Syu --noconfirm pandoc",
                 ] + _pip_install_cmds([
                     "pymupdf",
-                    "PyPDF2",
+                    "pypdf",
                     "python-docx",
                     "ebooklib",
                     "openpyxl",
@@ -25381,7 +25660,7 @@ def _download_center_catalog():
                     "sudo apk add pandoc",
                 ] + _pip_install_cmds([
                     "pymupdf",
-                    "PyPDF2",
+                    "pypdf",
                     "python-docx",
                     "ebooklib",
                     "openpyxl",
@@ -25397,7 +25676,7 @@ def _download_center_catalog():
                     "brew install pandoc",
                 ] + _pip_install_cmds([
                     "pymupdf",
-                    "PyPDF2",
+                    "pypdf",
                     "python-docx",
                     "ebooklib",
                     "openpyxl",
@@ -25407,7 +25686,7 @@ def _download_center_catalog():
                 ]),
                 "windows": [
                     "py -m pip install --upgrade pymupdf",
-                    "py -m pip install --upgrade PyPDF2",
+                    "py -m pip install --upgrade pypdf",
                     "py -m pip install --upgrade python-docx",
                     "py -m pip install --upgrade ebooklib",
                     "py -m pip install --upgrade openpyxl",
@@ -25419,7 +25698,7 @@ def _download_center_catalog():
                 "android": [
                     "pkg update -y",
                 ] + _pip_install_cmds([
-                    "PyPDF2",
+                    "pypdf",
                     "python-docx",
                     "ebooklib",
                     "openpyxl",
@@ -25435,7 +25714,7 @@ def _download_center_catalog():
                 ],
                 "generic": _pip_install_cmds([
                     "pymupdf",
-                    "PyPDF2",
+                    "pypdf",
                     "python-docx",
                     "ebooklib",
                     "openpyxl",
@@ -25448,7 +25727,7 @@ def _download_center_catalog():
             },
             "links": [
                 "https://pypi.org/project/PyMuPDF/",
-                "https://pypi.org/project/PyPDF2/",
+                "https://pypi.org/project/pypdf/",
                 "https://pypi.org/project/python-docx/",
                 "https://pypi.org/project/ebooklib/",
                 "https://pypi.org/project/openpyxl/",
@@ -25465,30 +25744,30 @@ def _download_center_catalog():
                     "apt install -y ranger htop fzf btop",
                     "apt install -y gpredict stellarium gnuplot",
                     "wget https://github.com/jesseduffield/lazygit/releases/latest/download/lazygit_*_Linux_x86_64.tar.gz -O /tmp/lazygit.tar.gz && tar -C /usr/local/bin -xzf /tmp/lazygit.tar.gz lazygit",
-                ] + _pip_install_cmds(["space-track", "ephem"]),
+                ] + _pip_install_cmds(["spacetrack", "ephem"]),
                 "kali": [
                     "apt update",
                     "apt install -y ranger htop fzf btop",
                     "apt install -y gpredict stellarium gnuplot",
                     "wget https://github.com/jesseduffield/lazygit/releases/latest/download/lazygit_*_Linux_x86_64.tar.gz -O /tmp/lazygit.tar.gz && tar -C /usr/local/bin -xzf /tmp/lazygit.tar.gz lazygit",
-                ] + _pip_install_cmds(["space-track", "ephem"]),
+                ] + _pip_install_cmds(["spacetrack", "ephem"]),
                 "fedora": [
                     "dnf install -y ranger htop fzf btop",
                     "dnf install -y gpredict stellarium gnuplot",
                     "dnf copr enable atim/lazygit && dnf install -y lazygit",
-                ] + _pip_install_cmds(["space-track", "ephem"]),
+                ] + _pip_install_cmds(["spacetrack", "ephem"]),
                 "arch": [
                     "pacman -Syu --noconfirm ranger htop fzf btop",
                     "pacman -Syu --noconfirm gpredict stellarium gnuplot lazygit",
-                ] + _pip_install_cmds(["space-track", "ephem"]),
+                ] + _pip_install_cmds(["spacetrack", "ephem"]),
                 "alpine": [
                     "apk update",
                     "apk add ranger htop fzf btop gpredict stellarium gnuplot lazygit",
-                ] + _pip_install_cmds(["space-track", "ephem"]),
+                ] + _pip_install_cmds(["spacetrack", "ephem"]),
                 "macos": [
                     "brew install ranger htop fzf btop gpredict stellarium gnuplot lazygit",
-                ] + _pip_install_cmds(["space-track", "ephem"]),
-                "generic": _pip_install_cmds(["space-track", "ephem"]) + [
+                ] + _pip_install_cmds(["spacetrack", "ephem"]),
+                "generic": _pip_install_cmds(["spacetrack", "ephem"]) + [
                     "# Install TUI tools via your OS package manager:",
                     "# Debian/Ubuntu: apt install ranger htop fzf btop gpredict stellarium gnuplot",
                     "# Fedora: dnf install ranger htop fzf btop gpredict stellarium gnuplot",
@@ -25552,15 +25831,15 @@ def _download_center_catalog():
                     "sudo apt-get update",
                     "sudo apt-get install -y afl",
                     "sudo apt-get install -y honggfuzz",
-                ] + _pip_install_cmds(["atheris", "hypothesis", "fuzzer"]),
+                ] + _pip_install_cmds(["atheris", "hypothesis"]),
                 "fedora": [
                     "sudo dnf install -y afl",
                     "sudo dnf install -y honggfuzz",
-                ] + _pip_install_cmds(["atheris", "hypothesis", "fuzzer"]),
+                ] + _pip_install_cmds(["atheris", "hypothesis"]),
                 "arch": [
                     "sudo pacman -Syu --noconfirm afl",
-                ] + _pip_install_cmds(["atheris", "hypothesis", "fuzzer"]),
-                "generic": _pip_install_cmds(["atheris", "hypothesis", "fuzzer"]) + [
+                ] + _pip_install_cmds(["atheris", "hypothesis"]),
+                "generic": _pip_install_cmds(["atheris", "hypothesis"]) + [
                     "# Install AFL, honggfuzz via package manager"
                 ]
             },
@@ -25614,7 +25893,7 @@ def _download_center_catalog():
                     "requests", "httpx", "aiohttp",
                     "graphql-core", "graphene",
                     "fastapi", "starlette",
-                    "swagger-ui", "openapi-spec-validator"
+                    "openapi-spec-validator"
                 ])
             },
             "links": [
@@ -25635,23 +25914,23 @@ def _download_center_catalog():
                     "sudo apt-get install -y esptool",
                     "sudo apt-get install -y minicom",
                     "sudo apt-get install -y screen"
-                ] + _pip_install_cmds(["adafruit-ampy", "micropython", "paho-mqtt"]),
+                ] + _pip_install_cmds(["adafruit-ampy", "mpremote", "paho-mqtt"]),
                 "fedora": [
                     "sudo dnf install -y esptool",
                     "sudo dnf install -y minicom",
                     "sudo dnf install -y screen"
-                ] + _pip_install_cmds(["adafruit-ampy", "micropython", "paho-mqtt"]),
+                ] + _pip_install_cmds(["adafruit-ampy", "mpremote", "paho-mqtt"]),
                 "arch": [
                     "sudo pacman -Syu --noconfirm esptool",
                     "sudo pacman -Syu --noconfirm minicom",
                     "sudo pacman -Syu --noconfirm screen"
-                ] + _pip_install_cmds(["adafruit-ampy", "micropython", "paho-mqtt"]),
+                ] + _pip_install_cmds(["adafruit-ampy", "mpremote", "paho-mqtt"]),
                 "alpine": [
                     "sudo apk update",
                     "sudo apk add minicom",
                     "sudo apk add screen"
-                ] + _pip_install_cmds(["adafruit-ampy", "micropython", "paho-mqtt"]),
-                "generic": _pip_install_cmds(["adafruit-ampy", "micropython", "paho-mqtt"]) + [
+                ] + _pip_install_cmds(["adafruit-ampy", "mpremote", "paho-mqtt"]),
+                "generic": _pip_install_cmds(["adafruit-ampy", "mpremote", "paho-mqtt"]) + [
                     "# Install esptool, minicom, screen via package manager"
                 ]
             },
@@ -25668,7 +25947,7 @@ def _download_center_catalog():
             "commands": {
                 "generic": _pip_install_cmds([
                     "folium", "geopandas", "geopy",
-                    "pyproj", "cartopy", "leaflet"
+                    "pyproj", "cartopy"
                 ])
             },
             "links": [
@@ -25722,18 +26001,18 @@ def _download_center_catalog():
                     "sudo apt-get install -y docker.io",
                     "sudo apt-get install -y docker-compose",
                     "sudo apt-get install -y git"
-                ] + _pip_install_cmds(["docker", "ansible", "terraform", "boto3"]),
+                ] + _pip_install_cmds(["docker", "ansible", "boto3"]),
                 "fedora": [
                     "sudo dnf install -y docker",
                     "sudo dnf install -y docker-compose",
                     "sudo dnf install -y git"
-                ] + _pip_install_cmds(["docker", "ansible", "terraform", "boto3"]),
+                ] + _pip_install_cmds(["docker", "ansible", "boto3"]),
                 "arch": [
                     "sudo pacman -Syu --noconfirm docker",
                     "sudo pacman -Syu --noconfirm docker-compose",
                     "sudo pacman -Syu --noconfirm git"
-                ] + _pip_install_cmds(["docker", "ansible", "terraform", "boto3"]),
-                "generic": _pip_install_cmds(["docker", "ansible", "terraform", "boto3"]) + [
+                ] + _pip_install_cmds(["docker", "ansible", "boto3"]),
+                "generic": _pip_install_cmds(["docker", "ansible", "boto3"]) + [
                     "# Install Docker, Docker Compose via package manager"
                 ]
             },
@@ -25885,20 +26164,20 @@ def _download_center_catalog():
                     "sudo apt-get install -y rclone",
                     "sudo apt-get install -y zip unzip",
                     "sudo apt-get install -y tar gzip bzip2"
-                ] + _pip_install_cmds(["pathlib2", "tqdm", "progress"]),
+                ] + _pip_install_cmds(["tqdm", "progress"]),
                 "fedora": [
                     "sudo dnf install -y rsync",
                     "sudo dnf install -y rclone",
                     "sudo dnf install -y zip unzip",
                     "sudo dnf install -y tar gzip bzip2"
-                ] + _pip_install_cmds(["pathlib2", "tqdm", "progress"]),
+                ] + _pip_install_cmds(["tqdm", "progress"]),
                 "arch": [
                     "sudo pacman -Syu --noconfirm rsync",
                     "sudo pacman -Syu --noconfirm rclone",
                     "sudo pacman -Syu --noconfirm zip",
                     "sudo pacman -Syu --noconfirm tar gzip bzip2"
-                ] + _pip_install_cmds(["pathlib2", "tqdm", "progress"]),
-                "generic": _pip_install_cmds(["pathlib2", "tqdm", "progress"]) + [
+                ] + _pip_install_cmds(["tqdm", "progress"]),
+                "generic": _pip_install_cmds(["tqdm", "progress"]) + [
                     "# Install rsync, rclone, zip via package manager"
                 ]
             },
@@ -25993,11 +26272,18 @@ def _download_center_catalog():
 
 def _detect_package_managers():
     mgrs = []
-    # common package manager executables
-    candidates = ["apt-get", "apt", "dnf", "pacman", "apk", "yum", "zypper", "brew", "port", "choco", "pkg"]
+    # v27.1: recognise Windows and language managers too, not only Linux ones.
+    candidates = ["apt-get", "apt", "dnf", "yum", "zypper", "pacman", "apk",
+                  "brew", "port", "pkg", "snap", "flatpak", "winget", "choco",
+                  "scoop", "npm", "pnpm", "yarn", "cargo", "go", "gem", "pipx",
+                  "wsl", "py"]
     for c in candidates:
         if shutil.which(c):
             mgrs.append(c)
+    if os.name == "nt":
+        for b in ("winget", "wsl", "py", "start"):
+            if b not in mgrs:
+                mgrs.append(b)
     return mgrs
 
 
@@ -26024,7 +26310,7 @@ def _download_center_print_commands(os_key, entry):
             print(f"  {cmd}")
             continue
         # identify the command's leading executable for manager checking
-        parts = cmd.strip().split()
+        parts = _syn_split(cmd)
         first = parts[0]
         # normalize python path if it doesn't exist
         if os.path.isabs(first) and "python" in os.path.basename(first) and not os.path.exists(first):
@@ -26057,72 +26343,8 @@ def _download_center_print_commands(os_key, entry):
     return cmd_list
 
 def _download_center_run_commands(cmd_list, app_key=None, entry=None, os_key=None):
-    """Run catalog commands and return True only when all actionable commands succeed."""
-    available_mgrs = _detect_package_managers()
-    overall_ok = True
-    actionable = False
-    for cmd in cmd_list:
-        if cmd.strip().startswith("#") or not cmd.strip():
-            continue
-        # possible rewrite for python path
-        parts = cmd.strip().split()
-        exe = parts[0]
-        if os.path.isabs(exe) and "python" in os.path.basename(exe) and not os.path.exists(exe):
-            newexe = sys.executable
-            cmd = cmd.replace(exe, newexe)
-            exe = newexe
-        if exe == "sudo" and len(parts) > 1:
-            exe = parts[1]
-        # check for required manager presence
-        exe_allowed = False
-        if os.path.isabs(exe):
-            if os.path.exists(exe):
-                exe_allowed = True
-            else:
-                exe_allowed = False
-        else:
-            # non-absolute python executables still OK
-            if exe.startswith("python") or exe.endswith("python") or exe.endswith("python3"):
-                exe_allowed = True
-        if not exe_allowed and exe not in available_mgrs and exe not in ("bash", "sh", "curl", "git", "echo"):
-            print(f"{COLORS['1'][0]}⚠️  Cannot run '{cmd}' – '{exe}' is not available on this system{RESET}")
-            overall_ok = False
-            continue
-        actionable = True
-        # if this command invokes pip, use our safe installer which handles
-        # externally-managed environments by falling back to system packages
-        # or creating a virtualenv.
-        if "-m pip" in cmd or "pip install" in cmd:
-            pkgs = _parse_pip_packages_from_cmd(cmd)
-            local_flag = os.getenv("PYTHONOS_LOCAL_INSTALL", "0") == "1"
-            if pkgs:
-                for pkg in pkgs:
-                    if not safe_install_package(pkg, local=local_flag):
-                        print(f"{COLORS['1'][0]}⚠️  Failed to install package {pkg}{RESET}")
-                        overall_ok = False
-                        break
-                continue
-            # if we couldn't parse packages, just run normally
-            if local_flag:
-                # append --target if not already present
-                if "--target" not in cmd:
-                    cmd = cmd + f" --target {LOCAL_PYTHON_PACKAGES}"
-            r = _run_cmd_capture(cmd, shell=True)
-            if r.returncode != 0:
-                overall_ok = False
-                print(f"{COLORS['1'][0]}Command failed: {cmd}{RESET}")
-            continue
-        # non-pip commands executed directly
-        rc = os.system(cmd)
-        if rc != 0:
-            overall_ok = False
-            print(f"{COLORS['1'][0]}Command failed (exit {rc}): {cmd}{RESET}")
-    if app_key and isinstance(entry, dict) and os_key:
-        try:
-            _register_dynamic_app(app_key, entry, os_key)
-        except Exception:
-            pass
-    return overall_ok if actionable else False
+    """Run catalog commands via the v27.1 shared installer (argv, per-item)."""
+    return _syn_run_catalog_commands(cmd_list, app_key=app_key, entry=entry, os_key=os_key)
 
 def feature_tui_tools():
     """TUI Tools Manager: AI-powered universal install with full OS compatibility."""
@@ -26752,7 +26974,6 @@ def _pythonos_dependency_map() -> dict:
         "qrcode": "qrcode",
         "nacl": "PyNaCl",
         "paramiko": "paramiko",
-        "scapy": "scapy",
         "selenium": "selenium",
         "rich": "rich",
         "textual": "textual",
@@ -26779,10 +27000,22 @@ def _pythonos_dependency_map() -> dict:
         "hypothesis": "hypothesis",
         "bandit": "bandit",
         "safety": "safety",
-        "trufflehog": "trufflehog",
-        "pwntools": "pwntools",
-        "ropgadget": "ropgadget",
-        "dronekit": "dronekit",
+        "pynmea2": "pynmea2",
+        "skyfield": "skyfield",
+        "reportlab": "reportlab",
+        "sounddevice": "sounddevice",
+        "speech_recognition": "SpeechRecognition",
+        "googletrans": "googletrans",
+        "meshtastic": "meshtastic",
+        "webdriver_manager": "webdriver-manager",
+        "windows_curses": "windows-curses",
+        "ffpyplayer": "ffpyplayer",
+        "simpleaudio": "simpleaudio",
+        "pyttsx3": "pyttsx3",
+        "feedparser": "feedparser",
+        "markdown": "Markdown",
+        "pypdf": "pypdf",
+        "git": "GitPython",
     }
 
 
@@ -26843,6 +27076,8 @@ def _pythonos_scan_python_dependencies(include_embedded: bool = True) -> dict:
 
     for mod in sorted(imports):
         if not mod or mod in stdlib or mod.startswith("_"):
+            continue
+        if mod in _SYN_OWN_MODULES or mod in _SYN_SKIP_INSTALL:
             continue
         try:
             spec = importlib.util.find_spec(mod)
@@ -29798,17 +30033,18 @@ class CalendarOptimizer:
         self.scheduling_history = []
 
     def analyze_schedule_density(self, year, month):
-        """Analyze how busy a month/week is"""
-        cal = calendar.monthcalendar(year, month)
-        events_per_week = []
-        for week in cal:
-            events_per_week.append(len(week))
-
-        avg_density = sum(events_per_week) / len(events_per_week) if events_per_week else 0
+        """How full the month is, from your own events: 0 to 10, where 10 is every working hour booked."""
+        first = datetime(year, month, 1)
+        end = datetime(year + month // 12, month % 12 + 1, 1)
+        cfg = _syn_schedule()
+        booked = sum((min(e, end) - max(b, first)).total_seconds() / 3600
+                     for b, e, ev in _syn_occurrences(first, end) if not ev.get("all_day"))
+        days = sum(1 for i in range((end - first).days) if cfg["weekends"] or (first + timedelta(days=i)).weekday() < 5)
+        density = min(10.0, 10 * booked / max(1, days * (cfg["day_end"] - cfg["day_start"])))
         return {
-            'density': avg_density,
-            'weeks': len(cal),
-            'classification': self._classify_density(avg_density)
+            'density': density,
+            'weeks': len(calendar.monthcalendar(year, month)),
+            'classification': self._classify_density(density)
         }
 
     def _classify_density(self, density):
@@ -30136,7 +30372,7 @@ def feature_enhanced_calendar():
         print(f" {BOLD}[7]{RESET} 💡 AI Productivity Insights")
         print(f" {BOLD}[8]{RESET} 🤖 Smart Scheduling Assistant")
         print(f" {BOLD}[9]{RESET} 📋 Event Planner & Templates")
-        print(f" {BOLD}[10]{RESET} 🗓️ Timeline (alerts, routines, tasks and reports by day)")
+        print(f" {BOLD}[10]{RESET} 🗓️ Timeline (events, alerts, routines, tasks and reports by day)")
         print(f" {BOLD}[11]{RESET} 📆 Three-Month View with Holidays")
         print(f" {BOLD}[0]{RESET} ↩️  Return")
         choice = input("\nSelect option: ").strip()
@@ -30452,13 +30688,19 @@ W4,22,23,24,25,26,27,28''')
 
             try:
                 num_meetings = int(input("How many meeting slots do you need? ").strip())
-                busy_dates = [int(x) for x in input("Busy dates (comma-separated, 1-31): ").split(",")]
+                length = int(input("How many minutes each? [60]: ").strip() or "60")
+                if not (1 <= num_meetings <= 50 and 5 <= length <= 720):
+                    raise ValueError
 
-                slots = calendar_optimizer.find_optimal_meeting_slots(busy_dates, num_hours=1)
-
-                print(f"\n{BOLD}📅 Recommended Meeting Slots:{RESET}")
-                for i, slot in enumerate(slots[:num_meetings], 1):
-                    print(f"  {i}. {slot['day']} at {slot['time']} (confidence: {slot['confidence']*100:.0f}%)")
+                print(f"\n{BOLD}📅 Free in your own schedule (next 14 days):{RESET}")
+                left = num_meetings
+                for gap_start, gap_end in _syn_free_slots(length, 14, 200):
+                    while left and gap_end - gap_start >= timedelta(minutes=length):
+                        print(f"  {num_meetings - left + 1}. {gap_start:%A %d %B, %H:%M}")
+                        gap_start += timedelta(minutes=length)
+                        left -= 1
+                if left:
+                    print(f"  {left} more did not fit. Change your hours in the Smart Scheduling Assistant.")
 
                 print(f"\n{BOLD}💡 Pro Tips:{RESET}")
                 print(f"  • Book adjacent slots to minimize context switching")
@@ -30581,6 +30823,8 @@ W4,22,23,24,25,26,27,28''')
             input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
 
         elif choice == '8':
+            if _syn_screen_schedule() != "tips":
+                continue
             print_header("🤖 AI Smart Scheduling Assistant")
             print(f"\n{BOLD}Intelligent meeting & event scheduling:{RESET}\n")
 
@@ -34902,6 +35146,17 @@ def feature_terminal_trove():
 
         print(f"  \U0001f527 Running {len(cmds)} 'From Source' commands for {name}...")
         print(f"  \U0001f4c1 Build dir: {build_base}")
+        print("  Commands that will run:")
+        for _fc in cmds:
+            print(f"    $ {_fc}")
+        try:
+            _fc_ok = input("  Run these build commands from the web? [y/N]: ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            _fc_ok = "n"
+        if _fc_ok not in ("y", "yes"):
+            print("  Skipped \u2014 not confirmed.")
+            shutil.rmtree(build_base, ignore_errors=True)
+            return False
 
         for i, cmd_str in enumerate(cmds, 1):
             cmd_str = cmd_str.strip()
@@ -42641,128 +42896,30 @@ def feature_textual_widget_board(screenshot_path=None):
                 pass
 
     class APIMetricsWidget(Static):
-        """API Performance Metrics with Interactive Controls"""
-        def __init__(self, *args, **kwargs):
-            super().__init__(*args, **kwargs)
-            self.total_requests = 0
-            self.successful_requests = 0
-            self.failed_requests = 0
-            self.response_times = []
-
+        """Real web requests made by this program"""
         def on_mount(self):
-            self._generate_metrics()
-            self.set_interval(2.0, self._refresh_metrics)
+            self._refresh()
+            self.set_interval(2.0, self._refresh)
 
-        def _generate_metrics(self):
-            """Generate realistic API metrics"""
-            import random
-            self.total_requests = random.randint(10000, 20000)
-            self.successful_requests = int(self.total_requests * random.uniform(0.96, 0.99))
-            self.failed_requests = self.total_requests - self.successful_requests
-            self.response_times = [random.gauss(200, 50) for _ in range(100)]
-
-        def _refresh_metrics(self):
-            # Simulate incoming requests
-            import random
-            self.total_requests += random.randint(50, 200)
-            self.successful_requests += int((self.total_requests * 0.01) * 0.97)
-            self.failed_requests = self.total_requests - self.successful_requests
-
-            avg_response = sum(self.response_times[-100:]) / len(self.response_times[-100:]) if self.response_times else 0
-            min_response = min(self.response_times) if self.response_times else 0
-            max_response = max(self.response_times) if self.response_times else 0
-            success_rate = (self.successful_requests / self.total_requests * 100) if self.total_requests > 0 else 0
-
-            content = (
-                "📡 API PERFORMANCE METRICS (SIMULATED)\n"
-                "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n"
-                "Response Times:\n"
-                f"  Average: {avg_response:.0f}ms\n"
-                f"  Min: {min_response:.0f}ms\n"
-                f"  Max: {max_response:.0f}ms\n"
-                f"  P95: {sorted(self.response_times)[-5:][0]:.0f}ms\n\n"
-                "Request Stats:\n"
-                f"  Total: {self.total_requests:,}\n"
-                f"  Success: {self.successful_requests:,} ({success_rate:.1f}%)\n"
-                f"  Errors: {self.failed_requests:,} ({100-success_rate:.1f}%)\n\n"
-                "Top Endpoints:\n"
-                f"  GET /api/users: 2.4k req/min (245ms avg)\n"
-                f"  POST /api/data: 890 req/min (180ms avg)\n"
-                f"  GET /api/status: 1.2k req/min (125ms avg)\n\n"
-                f"Status: {'🟢 Healthy' if success_rate >= 95 else '🟡 Degraded' if success_rate >= 90 else '🔴 Critical'}\n"
-                f"Uptime: 99.97%"
-            )
-            self.update(content)
-
-        def compose(self) -> ComposeResult:
-            yield Static("📡 API Metrics\n\nInitializing...", id="api-metrics")
+        def _refresh(self):
+            from rich.text import Text
+            try:
+                self.update(Text(_syn_calls_text()))
+            except Exception as e:
+                self.update(Text(f"Could not refresh: {type(e).__name__}"))
 
     class MicroservicesWidget(Static):
-        """Microservices Status Monitor with Live Display"""
-        def __init__(self, *args, **kwargs):
-            super().__init__(*args, **kwargs)
-            self.services = {
-                "auth": {"status": "running", "cpu": 12, "ram": 256, "uptime": "45d"},
-                "database": {"status": "running", "cpu": 34, "ram": 2100, "uptime": "89d"},
-                "cache": {"status": "running", "cpu": 5, "ram": 512, "uptime": "23d"},
-                "queue": {"status": "running", "cpu": 8, "ram": 384, "uptime": "12d"},
-                "analytics": {"status": "degraded", "cpu": 78, "ram": 1200, "uptime": "5h"},
-                "email": {"status": "offline", "cpu": 0, "ram": 0, "uptime": "0m"},
-            }
-
-        def compose(self) -> ComposeResult:
-            yield Static(id="services-display")
-
+        """Real state of this program and the system services"""
         def on_mount(self):
-            self._refresh_services()
-            self.set_interval(2.0, self._refresh_services)
+            self._refresh()
+            self.set_interval(3.0, self._refresh)
 
-        def _refresh_services(self):
-            import random
-
-            # Update service data
-            for service in self.services:
-                if self.services[service]["status"] == "running":
-                    self.services[service]["cpu"] = max(0, random.randint(2, 50))
-                    self.services[service]["ram"] = max(100, random.randint(100, 2000))
-
-            # Build content
-            content = "⚙️ MICROSERVICES CLUSTER (SIMULATED)\n"
-            content += "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n"
-            content += "Service      Status       CPU    RAM(MB)   Uptime     Action\n"
-            content += "─" * 70 + "\n"
-
-            healthy = degraded = offline = 0
-
-            for name, data in self.services.items():
-                status_icon = "🟢" if data["status"] == "running" else "🟡" if data["status"] == "degraded" else "🔴"
-                status_text = data["status"].upper()
-                cpu_str = f"{data['cpu']}%" if data["cpu"] > 0 else "N/A"
-                ram_str = f"{data['ram']}MB" if data["ram"] > 0 else "N/A"
-                action = "Restart" if data["status"] == "degraded" else "Monitor" if data["status"] == "running" else "Start"
-
-                content += f"{name.upper():<12} {status_icon} {status_text:<9} {cpu_str:>5} {ram_str:>8}  {data['uptime']:<6}  {action}\n"
-
-                if data["status"] == "running":
-                    healthy += 1
-                elif data["status"] == "degraded":
-                    degraded += 1
-                else:
-                    offline += 1
-
-            # Add summary
-            health_score = (healthy * 100 + degraded * 50) // max(1, (healthy + degraded + offline))
-            content += (
-                "\n" + "─" * 70 + "\n"
-                f"🟢 Running: {healthy} | 🟡 Degraded: {degraded} | 🔴 Offline: {offline}\n"
-                f"Cluster Health: {health_score}/100 {'✅ HEALTHY' if health_score >= 80 else '⚠️ WARNING' if health_score >= 50 else '🚨 CRITICAL'}\n"
-                f"Last Updated: {datetime.now().strftime('%H:%M:%S')}"
-            )
-
+        def _refresh(self):
+            from rich.text import Text
             try:
-                self.query_one("#services-display", Static).update(content)
-            except:
-                pass
+                self.update(Text(_syn_services_text()))
+            except Exception as e:
+                self.update(Text(f"Could not refresh: {type(e).__name__}"))
 
     class ProcessMonitorWidget(Static):
         """Top Processes Monitor with Advanced Display"""
@@ -43355,42 +43512,17 @@ def feature_textual_widget_board(screenshot_path=None):
             except:
                 pass
     class AICommandCenterWidget(Static):
-        """AI Integration & Control Panel"""
-        def compose(self) -> ComposeResult:
-            yield Static("🧠 AI COMMAND CENTER", id="aicmd-title", classes="title")
-            yield Static(id="aicmd-display")
-
+        """Real AI status and usage"""
         def on_mount(self):
             self._refresh()
-            self.set_interval(2.0, self._refresh)
+            self.set_interval(3.0, self._refresh)
 
         def _refresh(self):
-            ai_cmd_text = (
-                "🧠 AI COMMAND & CONTROL CENTER (SIMULATED)\n"
-                "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n"
-                "Active AI Services:\n"
-                "  ✅ Code Analysis Engine\n"
-                "  ✅ Natural Language Processor\n"
-                "  ✅ System Intelligence\n"
-                "  ✅ Learning Module\n\n"
-                "Available Commands:\n"
-                "  [1] Generate Code\n"
-                "  [2] Analyze System\n"
-                "  [3] Process Query\n"
-                "  [4] Learn Pattern\n"
-                "  [5] Optimize Process\n\n"
-                "┌─ AI STATS ────────────────────┐\n"
-                "│ Uptime: 99.9%                 │\n"
-                "│ Requests Today: " + str(random.randint(100, 1000)).ljust(14) + "│\n"
-                "│ Avg Response: 150ms           │\n"
-                "│ Accuracy: 98.5%               │\n"
-                "└────────────────────────────────┘\n"
-            )
-
+            from rich.text import Text
             try:
-                self.query_one("#aicmd-display", Static).update(ai_cmd_text)
-            except:
-                pass
+                self.update(Text(_syn_ai_text()))
+            except Exception as e:
+                self.update(Text(f"Could not refresh: {type(e).__name__}"))
 
     class BluetoothManagerWidget(Static):
         """Bluetooth Devices & Pairing Manager"""
@@ -43753,40 +43885,17 @@ def feature_textual_widget_board(screenshot_path=None):
                 pass
 
     class PerformanceStatsWidget(Static):
-        """Performance Statistics & Benchmarks"""
-        def compose(self) -> ComposeResult:
-            yield Static("⚡ PERFORMANCE STATS", id="perfstats-title", classes="title")
-            yield Static(id="perfstats-display")
-
+        """Measured performance figures"""
         def on_mount(self):
             self._refresh()
             self.set_interval(1.0, self._refresh)
 
         def _refresh(self):
-            perf_text = (
-                "⚡ PERFORMANCE STATISTICS\n"
-                "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n"
-                "System Performance:\n"
-                f"  CPU Load: {psutil.cpu_percent():.1f}%\n"
-                f"  Memory: {psutil.virtual_memory().percent:.1f}%\n"
-                f"  Disk I/O: {random.randint(10, 60)}%\n"
-                f"  Network: {random.randint(5, 40)}%\n\n"
-                "Benchmarks:\n"
-                "  CPU Compute: 2500 MIPS\n"
-                "  Disk Random Read: 150 MB/s\n"
-                "  Disk Seq Write: 200 MB/s\n\n"
-                "Uptime & History:\n"
-                "  System Uptime: 45 days\n"
-                "  Boot Time: 2.5 sec\n"
-                "  Avg Load (1m): 0.45\n"
-                "  Avg Load (5m): 0.38\n"
-                "  Avg Load (15m): 0.32\n"
-            )
-
+            from rich.text import Text
             try:
-                self.query_one("#perfstats-display", Static).update(perf_text)
-            except:
-                pass
+                self.update(Text(_syn_perf_text()))
+            except Exception as e:
+                self.update(Text(f"Could not refresh: {type(e).__name__}"))
 
     class HealthStatusWidget(Static):
         """System Health & Diagnostics"""
@@ -43832,7 +43941,7 @@ def feature_textual_widget_board(screenshot_path=None):
         "3d_viewer": {"title": "🎨 3D ASCII Viewer", "builder": Textual3DViewerWidget},
         "health": {"title": "💚 Health Score", "builder": HealthScoreWidget},
         "api": {"title": "📡 API Metrics", "builder": APIMetricsWidget},
-        "services": {"title": "⚙️ Microservices", "builder": MicroservicesWidget},
+        "services": {"title": "⚙️ Services", "builder": MicroservicesWidget},
         "processes": {"title": "⚙️ Processes", "builder": ProcessMonitorWidget},
         "network": {"title": "🌐 Network", "builder": NetworkMonitorWidget},
         "sysinfo": {"title": "🖥️ System Info", "builder": SystemInfoWidget},
@@ -54234,40 +54343,82 @@ def _clone_github_repo():
         return False
 
 def _update_from_web():
-    """Download latest version directly from web."""
+    """Download the latest pythonOScmd.py from the web, safely.
+
+    v27.1: checks the downloaded version and that it compiles, writes the bytes
+    exactly as received (no newline doubling), and rolls back to the current
+    file if the new copy will not start.
+    """
     try:
         import requests
     except ImportError:
-        print(f"{COLORS['4'][0]}⚠️  requests library not installed. Install with: pip install requests{RESET}")
+        print(f"{COLORS['4'][0]}\u26a0\ufe0f  requests library not installed. Install with: pip install requests{RESET}")
         return False
-
+    import re as _re
     try:
         print(f"{COLORS['6'][0]}Downloading latest pythonOScmd.py from GitHub...{RESET}")
-
         url = "https://raw.githubusercontent.com/pythoncatalyst/pythonOScmd/main/pythonOScmd.py"
         response = requests.get(url, timeout=30)
         response.raise_for_status()
-
+        data = response.content
+        text = data.decode("utf-8", errors="replace")
+        try:
+            compile(text, "<downloaded>", "exec")
+        except SyntaxError as exc:
+            print(f"{COLORS['1'][0]}\u274c Downloaded file is not valid Python (line {exc.lineno}); update aborted.{RESET}")
+            return False
+        def _ver_of(src):
+            mm = _re.search(r'^__version__\s*=\s*["\']([^"\']+)["\']', src, _re.M)
+            return mm.group(1) if mm else None
+        new_ver = _ver_of(text)
+        cur_ver = globals().get("__version__")
+        def _vt(v):
+            try:
+                return tuple(int(x) for x in _re.findall(r"\d+", v or ""))
+            except Exception:
+                return ()
+        if new_ver and cur_ver and _vt(new_ver) < _vt(cur_ver):
+            print(f"{COLORS['4'][0]}\u26a0\ufe0f  The web copy is {new_ver}, older than your {cur_ver}.{RESET}")
+            try:
+                ans = input("Install the older version anyway? [y/N]: ").strip().lower()
+            except (EOFError, KeyboardInterrupt):
+                ans = "n"
+            if ans not in ("y", "yes"):
+                print("Update cancelled; your current version is unchanged.")
+                return False
         script_path = os.path.abspath(__file__)
-
-        # Create backup first
         print(f"\n{COLORS['6'][0]}Creating backup...{RESET}")
-        _create_backup_before_update()
-
-        # Write new version
-        print(f"{COLORS['6'][0]}Writing new version...{RESET}")
-        with open(script_path, 'w', encoding='utf-8') as f:
-            f.write(response.text)
-
-        print(f"{COLORS['2'][0]}✓ Update successful!{RESET}")
-        print(f"{COLORS['4'][0]}⚠️  Please restart pythonOS for changes to take effect.{RESET}")
+        try:
+            _create_backup_before_update()
+        except Exception:
+            pass
+        try:
+            with open(script_path, "rb") as fh:
+                rollback = fh.read()
+        except Exception:
+            rollback = None
+        print(f"{COLORS['6'][0]}Writing new version ({new_ver or 'unknown'})...{RESET}")
+        with open(script_path, "wb") as fh:
+            fh.write(data)
+        try:
+            with open(script_path, "r", encoding="utf-8", errors="replace") as fh:
+                compile(fh.read(), script_path, "exec")
+        except SyntaxError:
+            if rollback is not None:
+                with open(script_path, "wb") as fh:
+                    fh.write(rollback)
+                print(f"{COLORS['1'][0]}\u274c New copy would not start; rolled back to your current version.{RESET}")
+            else:
+                print(f"{COLORS['1'][0]}\u274c New copy would not start and no rollback was available.{RESET}")
+            return False
+        print(f"{COLORS['2'][0]}\u2713 Update successful!{RESET}")
+        print(f"{COLORS['4'][0]}\u26a0\ufe0f  Please restart pythonOS for changes to take effect.{RESET}")
         return True
-
     except requests.exceptions.RequestException as e:
-        print(f"{COLORS['1'][0]}❌ Download failed: {e}{RESET}")
+        print(f"{COLORS['1'][0]}\u274c Download failed: {e}{RESET}")
         return False
     except Exception as e:
-        print(f"{COLORS['1'][0]}❌ Update failed: {e}{RESET}")
+        print(f"{COLORS['1'][0]}\u274c Update failed: {e}{RESET}")
         return False
 
 def feature_update_system():
@@ -56279,6 +56430,12 @@ def _synergy_strip():
         pass
     segs.append(("[SY] Synergy Center", dim))
     segs.append(("[AI] AI Console", dim))
+    try:
+        coming = _syn_next_event_text()
+        if coming:
+            segs.insert(0, (coming, warn))
+    except Exception:
+        pass
     width = shutil.get_terminal_size((80, 20)).columns - 1
     out, used = [], 0
     for text, col in segs:
@@ -57113,7 +57270,8 @@ class SynergyFeedError(Exception):
 
 def _syn_keys():
     data = _syn_load_keys()
-    for name, env in (("tomtom", "TOMTOM_API_KEY"), ("transitland", "TRANSITLAND_API_KEY")):
+    for name, env in (("tomtom", "TOMTOM_API_KEY"), ("transitland", "TRANSITLAND_API_KEY"),
+                      ("virustotal", "VIRUSTOTAL_API_KEY"), ("shodan", "SHODAN_API_KEY"), ("otx", "OTX_API_KEY")):
         if os.environ.get(env):
             data[name] = os.environ[env]
     return data
@@ -57356,13 +57514,15 @@ def _syn_screen_keys():
         print(f"\n  [1] TomTom (live road traffic)      {'set' if have.get('tomtom') else 'not set'}   developer.tomtom.com")
         print(f"  [2] Transitland (train departures)  {'set' if have.get('transitland') else 'not set'}   transit.land")
         print(f"  [3] Your location                   {'set' if saved.get('home') else 'from IP address'}")
+        for i, (name, (label, where)) in enumerate(_SYN_INTEL_KEYS.items(), 4):
+            print(f"  [{i}] {label:<30}  {'set' if have.get(name) else 'not set'}   {where}")
         print(f"\n  {_syn_store_text()}")
         print("  Typing is hidden. Leave empty to remove a saved value.")
-        c = _syn_ask("\n[1-3] Change  [0] Back:")
+        c = _syn_ask("\n[1-6] Change  [0] Back:")
         if c == "0":
             return
-        if c in ("1", "2"):
-            name = "tomtom" if c == "1" else "transitland"
+        if c in ("1", "2", "4", "5", "6"):
+            name = {"1": "tomtom", "2": "transitland", "4": "virustotal", "5": "shodan", "6": "otx"}[c]
             val = getpass.getpass("Paste your key (hidden): ").strip()
             if val:
                 saved[name] = val
@@ -57989,6 +58149,10 @@ def _ai_attention(private=True):
     for op, rec in list(SYNERGY.features.items()):
         if rec.get("last_failed") and time.time() - rec.get("last_ts", 0) < 86400:
             items.append(f"[failed] {op.replace('_', ' ')} had an error the last time it ran ({_syn_ago(rec['last_ts'])})")
+    if private:                 # your events are never sent to an online model
+        now = datetime.now()
+        soon = _syn_occurrences(now, now + timedelta(hours=24))
+        items += [f"[event] {_syn_when(b, e, ev)} {ev['title']}" for b, e, ev in soon[:3]]
     waiting = _ai_cns_load_state().get("queue", [])
     if waiting:
         items.append(f"[queue] waiting for you: {', '.join(_syn_task_title(t) for t in waiting[:4])} (AI console: /queue)")
@@ -58012,8 +58176,12 @@ _AI_HELP = """Ask in plain words, for example:
   now at 800 km (changes the last calculation)      plot      drag force speed ans
   run morning check                what happened today
   explain my trends                translate good morning to spanish
+  add dentist tomorrow 3pm for 45 min               what's on this week
+  when am I free for 30 min        am I free friday at 2pm
+  check example.com                cves for nginx
 Commands: /calc calculators   /model choose a model   /queue run queued tasks
           /routines  /trends  /plot  /timeline  /fixit  /checklist  /more tools
+          /events schedule  /intel threat lookups  /logs sign-ins  /monitor
           /local <text> answer without the model   /clear forget this chat
           /scripts run a built-in script function   0 back"""
 
@@ -58023,7 +58191,9 @@ def _ai_offline(text, interactive=True):
     low = text.lower().strip()
     if low in ("help", "/help", "?", "what can you do"):
         return _AI_HELP
-    more = _ai_more(low, interactive)
+    more = _ai_personal(text, interactive)
+    if more is None:
+        more = _ai_more(low, interactive)
     if more is not None:
         return more
     m = _ai_re.match(r"(?:please )?(search|find|look for)\s+(.+)", low)
@@ -58431,6 +58601,7 @@ def feature_ai_console(provider=None):
     while True:
         cfg = _ai_config()
         who = cfg["provider"]
+        _syn_print_reminders()
         label = f"{_AI_PROVIDERS[who]}: {cfg['models'].get(who) or 'no model'}" if who else "built-in, offline"
         try:
             text = _syn_ask(f"\n[{label}]\nYou>")
@@ -58461,6 +58632,10 @@ def feature_ai_console(provider=None):
             elif low.startswith("/local "):
                 print("\n" + (_ai_offline(text[7:]) or "I don't understand that offline. Type help for examples."))
             elif who and low not in ("help", "/help"):
+                own = _ai_personal(text)        # schedule and lookups stay out of the online chat
+                if own is not None:
+                    print("\n" + own)
+                    continue
                 try:
                     print("  thinking... (Ctrl+C to stop)")
                     print("\n" + _ai_clean(_ai_chat(who, cfg, history, text)))
@@ -58676,6 +58851,9 @@ def _syn_timeline_events():
         ts = _syn_iso_ts(task.get("queued_at"))
         if ts:
             ev.append((ts, "queued", f"{_syn_task_title(task)} (waiting)", None))
+    now = datetime.now()
+    ev += [(b.timestamp(), "event", e["title"], None)
+           for b, _end, e in _syn_occurrences(now - timedelta(days=400), now + timedelta(days=400))]
     for root, dirs, files in os.walk(LOG_DIR):
         for n in files:
             path = os.path.join(root, n)
@@ -58702,7 +58880,7 @@ def _syn_screen_timeline():
     year, month = now.year, now.month
     while True:
         _clear_screen()
-        print_header("🗓️ TIMELINE", extra_info="| alerts, routines, tasks and reports by day")
+        print_header("🗓️ TIMELINE", extra_info="| events, alerts, routines, tasks and reports by day")
         counts = {}
         for t, *_ in _syn_timeline_events():
             d = datetime.fromtimestamp(t)
@@ -58712,7 +58890,7 @@ def _syn_screen_timeline():
         for week in calendar.Calendar(0).monthdayscalendar(year, month):
             print(" " + "".join("       " if not d else f"{d:>3}{'*' + str(min(counts[d], 99)) if d in counts else '':<4}"
                                 for d in week))
-        print("\n  *n = number of things recorded that day")
+        print("\n  *n = number of events and records that day")
         c = _syn_ask("\nDay number, [<] [>] month, or [0] Back:")
         if c in ("0", ""):
             return
@@ -59035,6 +59213,9 @@ def _syn_findings():
         add("MEDIUM", f"{c['failed_attempts']} failed attempts in the audit log", "Check the Security Audit menu for what failed.")
     if c.get("disk", 0) > 90:
         add("MEDIUM", f"The disk is {c['disk']:.0f}% full", "Free some space; updates and logs can fail on a full disk.")
+    for saved in _syn_read_json(_SYN_INTEL_FILE, {}).values():
+        for it in saved.get("items") or []:
+            add(it.get("severity", "MEDIUM"), it.get("title", "?"), f"{it.get('fix', '')} (checked {saved.get('date')})")
     for name, saved in _syn_read_json(_SYN_CHECKLIST_FILE, {}).items():
         for item, ans in (saved.get("answers") or {}).items():
             if ans == "n":
@@ -59060,7 +59241,7 @@ def _syn_screen_fixit():
     text = _syn_fix_plan()
     print("\n" + text)
     if "nothing found" in text:
-        print("  Run a Security Sweep (SY, then S) or a checklist first to feed it.")
+        print("  Run a Security Sweep (SY, then S), a checklist or a Threat Intelligence lookup to feed it.")
     else:
         _syn_save_text("security", "Fix_It_Plan", text)
     _syn_pause()
@@ -59412,6 +59593,11 @@ def _ai_more(low, interactive=True):
         name = next((n for n in _syn_routines() if n.lower() == m.group(1)), None)
         if name:
             return _syn_run_routine(name)
+    if _ai_re.search(r"\bfailed (?:logins?|log-ins?|sign-?ins?)\b|who tried to (?:log|sign) in", low) and not low.startswith(("open", "schedule", "queue", "search", "find")):
+        try:
+            return _syn_failed_report(_syn_signins(30, may_ask=interactive))[0]
+        except SynLogError as e:
+            return f"Not checked: {e}."
     if _ai_re.search(r"\btrends?\b", low) and not low.startswith(("open", "schedule", "queue", "search", "find")):
         return _syn_explain_trends()
     if _ai_re.search(r"\bfix[- ]?it\b|what should i fix", low) and not low.startswith(("open", "schedule", "queue")):
@@ -59469,7 +59655,8 @@ def _syn_screen_more():
     items = [("Live Gauges", _syn_screen_gauges), ("Folder Check", _syn_screen_folder), ("Translator", _syn_screen_translate),
              ("Fix-it Plan", _syn_screen_fixit), ("Security Checklist", _syn_screen_checklist),
              ("Calculators and Plots", _syn_screen_calculators), ("Lite Scan (quick snapshot)", _lite_scan),
-             ("3D Shapes", _syn_screen_shapes), ("Module Map", _syn_screen_modules)]
+             ("3D Shapes", _syn_screen_shapes), ("Module Map", _syn_screen_modules),
+             ("Service Monitor", lambda: _syn_screen_monitor())]
     while True:
         _clear_screen()
         print_header("🧰 MORE TOOLS", extra_info="| parts that were in the program but had no menu")
@@ -59514,6 +59701,2240 @@ def _synergy_install_part4():
 
 
 _synergy_install_part4()
+
+# ================================================================================
+# SYNERGY LAYER, PART 5 (v26.9): real threat lookups and a real schedule
+# ================================================================================
+_SYN_INTEL_FILE = os.path.join(DB_DIR, "synergy_intel.json")
+_SYN_EVENTS_FILE = os.path.join(DB_DIR, "synergy_events.json")
+_SYN_INTEL_KEYS = {"virustotal": ("VirusTotal", "virustotal.com (free account)"),
+                   "shodan": ("Shodan", "account.shodan.io (optional: basic lookups work without it)"),
+                   "otx": ("AlienVault OTX", "otx.alienvault.com (free account)")}
+
+
+# ------------------------------------------------------------ threat lookups --
+def _syn_indicator(text):
+    """('ip' | 'domain' | 'hash', value). Raises ValueError with a plain reason."""
+    import ipaddress
+    t = text.strip().strip("<>\"'")
+    m = _ai_re.match(r"[a-z][a-z0-9+.-]*://([^/?#]+)", t, _ai_re.I)
+    if m:
+        t = m.group(1).rsplit("@", 1)[-1]
+    if t.count(":") == 1:
+        t = t.split(":")[0]
+    t = t.split("/")[0].strip("[]").rstrip(".").lower()
+    if _ai_re.fullmatch(r"[0-9a-f]{32}|[0-9a-f]{40}|[0-9a-f]{64}", t):
+        return "hash", t
+    try:
+        ip = ipaddress.ip_address(t)
+    except ValueError:
+        ip = None
+    if ip is not None:
+        if not ip.is_global:
+            raise ValueError("that is a private or reserved address, so internet services know nothing about it")
+        return "ip", str(ip)
+    try:
+        t = t.encode("idna").decode("ascii")
+    except UnicodeError:
+        raise ValueError("that is not a domain, IP address or file hash")
+    if not _ai_re.fullmatch(r"(?=.{4,253}$)([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}", t):
+        raise ValueError("that is not a domain, IP address or file hash")
+    return "domain", t
+
+
+def _syn_intel_key(name, ask=True):
+    """The saved key, or an offer to type one now (hidden)."""
+    key = _syn_keys().get(name)
+    if key or not ask:
+        return key
+    import getpass
+    label, where = _SYN_INTEL_KEYS[name]
+    print(f"\n  {label} needs your own API key, from {where}.")
+    key = getpass.getpass("  Paste it here (hidden), or press Enter to skip: ").strip()
+    if key:
+        saved = _syn_load_keys()
+        saved[name] = key
+        _syn_save_keys(saved)
+        print("  " + _syn_store_text())
+    return key or None
+
+
+def _syn_intel_get(url, params=None, headers=None):
+    """JSON, or None when the service has no record (404). Answers are reused for ten minutes."""
+    def fetch():
+        try:
+            return _syn_http(url, params or {}, headers)
+        except SynergyFeedError as e:
+            if "error 404" in str(e):
+                return None
+            raise
+    return _syn_cached_feed(("intel", url), 600, fetch)
+
+
+def _syn_vt(kind, value, ask=True):
+    key = _syn_intel_key("virustotal", ask)
+    if not key:
+        return "VirusTotal: skipped, no API key saved.", []
+    path = {"domain": "domains", "ip": "ip_addresses", "hash": "files"}[kind]
+    data = _syn_intel_get(f"https://www.virustotal.com/api/v3/{path}/{value}", headers={"x-apikey": key})
+    if data is None:
+        return "VirusTotal: no record of this." + (" That does not prove the file is safe." if kind == "hash" else ""), []
+    att = (data.get("data") or {}).get("attributes") or {}
+    st = att.get("last_analysis_stats") or {}
+    bad, sus = int(st.get("malicious") or 0), int(st.get("suspicious") or 0)
+    total = sum(int(v or 0) for k, v in st.items() if k in ("malicious", "suspicious", "harmless", "undetected"))
+    lines = [f"VirusTotal: {bad} of {total} scanners call it malicious, {sus} suspicious."]
+    if att.get("last_analysis_date"):
+        lines.append(f"  Last checked by them: {datetime.fromtimestamp(att['last_analysis_date']):%d %b %Y}")
+    if kind == "hash" and att.get("meaningful_name"):
+        lines.append(f"  Known as: {_ai_clean(att['meaningful_name'])[:80]}")
+    found = []
+    if bad:
+        few = bad < 3
+        lines.append("  One or two hits are often false alarms." if few else "  Several scanners agree. Treat it as dangerous.")
+        fix = {"hash": "Do not open it. Delete it or scan the computer with your antivirus.",
+               "domain": "Check the site for malware, then ask VirusTotal's vendors for a re-check.",
+               "ip": "Check the machines behind this address for malware."}[kind]
+        found.append({"severity": "MEDIUM" if few else "HIGH", "title": f"{value[:60]}: {bad} scanners call it malicious", "fix": fix})
+    return "\n".join(lines), found
+
+
+def _syn_shodan(kind, value):
+    import socket
+    if kind == "hash":
+        return "Shodan: skipped, it looks up addresses and not files.", []
+    ip, note = value, ""
+    if kind == "domain":
+        try:
+            ip = socket.gethostbyname(value)
+            note = f" ({value} points to {ip}, which may belong to its hosting company)"
+        except OSError:
+            raise SynergyFeedError("could not find an address for that domain (offline, or it does not exist)")
+    key, data, src = _syn_intel_key("shodan", ask=False), None, "free data"
+    if key:
+        try:
+            data = _syn_intel_get(f"https://api.shodan.io/shodan/host/{ip}", {"key": key, "minify": "true"})
+            src = "your account"
+        except SynergyFeedError:
+            data = None             # a free account cannot use this lookup; the free one below can
+    if data is None:
+        data = _syn_intel_get(f"https://internetdb.shodan.io/{ip}")
+        src = "free data"
+    if data is None:
+        return f"Shodan: nothing known about {ip}{note}.", []
+    ports = sorted(int(p) for p in data.get("ports") or [])
+    vulns = sorted(str(v) for v in (data.get("vulns") or []))
+    lines = [f"Shodan ({src}): {ip}{note}", f"  Open ports seen from the internet: {', '.join(map(str, ports)) or 'none'}"]
+    names = [_ai_clean(h) for h in (data.get("hostnames") or [])[:5]]
+    if names:
+        lines.append("  Names: " + ", ".join(names))
+    if vulns:
+        lines.append(f"  Possible weaknesses, guessed from version numbers: {', '.join(vulns[:8])}" + (f" and {len(vulns) - 8} more" if len(vulns) > 8 else ""))
+    lines.append("  This is from Shodan's last visit and may be out of date.")
+    found = [{"severity": "HIGH", "title": f"{ip}: {_SYN_RISKY_PORTS[p]} (port {p}) can be reached from the internet",
+              "fix": "Close it in the router or firewall unless you need it."} for p in ports if p in _SYN_RISKY_PORTS]
+    if vulns:
+        found.append({"severity": "HIGH", "title": f"{ip}: {len(vulns)} possible weakness{'es' if len(vulns) != 1 else ''} ({', '.join(vulns[:3])})",
+                      "fix": "Update the software on that machine, then check again."})
+    return "\n".join(lines), found
+
+
+def _syn_shodan_count(query):
+    """Totals only: how many devices match a search. Uses no query credits."""
+    key = _syn_intel_key("shodan")
+    if not key:
+        return "Shodan: a word search needs your API key. An IP address or domain works without one."
+    data = _syn_http("https://api.shodan.io/shodan/host/count", {"key": key, "query": query, "facets": "country:5,port:5"})
+    out = [f"Shodan: {int(data.get('total') or 0):,} devices match '{query}'."]
+    for name in ("country", "port"):
+        rows = (data.get("facets") or {}).get(name) or []
+        if rows:
+            out.append(f"  Top {name}: " + ", ".join(f"{r.get('value')} ({int(r.get('count') or 0):,})" for r in rows))
+    return "\n".join(out)
+
+
+def _syn_otx(kind, value, ask=True):
+    key = _syn_intel_key("otx", ask)
+    if not key:
+        return "AlienVault OTX: skipped, no API key saved.", []
+    typ = {"domain": "domain", "hash": "file", "ip": "IPv6" if ":" in value else "IPv4"}[kind]
+    data = _syn_intel_get(f"https://otx.alienvault.com/api/v1/indicators/{typ}/{value}/general", headers={"X-OTX-API-KEY": key})
+    info = (data or {}).get("pulse_info") or {}
+    n = int(info.get("count") or 0)
+    if not n:
+        return "AlienVault OTX: not mentioned in any threat report.", []
+    lines = [f"AlienVault OTX: mentioned in {n} community report{'s' if n != 1 else ''}. Well-known sites are often mentioned without being harmful."]
+    lines += [f"  - {_ai_clean(p.get('name', ''))[:90]}" for p in (info.get("pulses") or [])[:4]]
+    return "\n".join(lines), [{"severity": "LOW", "title": f"{value[:60]}: mentioned in {n} threat reports", "fix": "Read the reports on otx.alienvault.com to see why."}]
+
+
+def _syn_cvss_level(score, exploited=False):
+    s = float(score or 0)
+    return "CRITICAL" if exploited or s >= 9 else "HIGH" if s >= 7 else "MEDIUM" if s >= 4 else "LOW"
+
+
+def _syn_cves(query):
+    """(where from, [{id, score, exploited, epss, date, text}]) for a CVE number or a product name."""
+    q = query.strip()
+
+    def row(c):
+        return {"id": str(c.get("cve_id")), "score": c.get("cvss") or 0, "exploited": bool(c.get("kev")), "epss": c.get("epss"),
+                "date": str(c.get("published_time") or "")[:10], "text": _ai_clean(c.get("summary") or "")}
+    if _ai_re.fullmatch(r"cve-\d{4}-\d{4,}", q, _ai_re.I):
+        c = _syn_intel_get(f"https://cvedb.shodan.io/cve/{q.upper()}")
+        return "Shodan CVEDB", [row(c)] if c and c.get("cve_id") else []
+    data = _syn_http("https://cvedb.shodan.io/cves", {"product": q.lower().replace(" ", "_"), "limit": 10, "sort_by_epss": "true"})
+    rows = [row(c) for c in data.get("cves") or []]
+    if rows:
+        return "Shodan CVEDB, most likely to be attacked first", rows
+    end = datetime.now()
+    data = _syn_http("https://services.nvd.nist.gov/rest/json/cves/2.0", {
+        "keywordSearch": q, "resultsPerPage": 50, "pubStartDate": f"{end - timedelta(days=119):%Y-%m-%dT%H:%M:%S.000}",
+        "pubEndDate": f"{end:%Y-%m-%dT%H:%M:%S.000}"})
+    for v in data.get("vulnerabilities") or []:
+        c = v.get("cve") or {}
+        score = 0
+        for name in ("cvssMetricV40", "cvssMetricV31", "cvssMetricV30", "cvssMetricV2"):
+            if (c.get("metrics") or {}).get(name):
+                score = (c["metrics"][name][0].get("cvssData") or {}).get("baseScore") or 0
+                break
+        text = next((d.get("value", "") for d in c.get("descriptions") or [] if d.get("lang") == "en"), "")
+        rows.append({"id": str(c.get("id")), "score": score, "exploited": bool(c.get("cisaExploitAdd")), "epss": None,
+                     "date": str(c.get("published") or "")[:10], "text": _ai_clean(text)})
+    return "US National Vulnerability Database, last 4 months", sorted(rows, key=lambda r: -float(r["score"]))[:10]
+
+
+def _syn_cve_text(where, rows):
+    if not rows:
+        return "No matching CVE found. Try the exact product name (for example nginx, openssl, chrome)."
+    out = [f"From {where}:"]
+    for i, r in enumerate(rows, 1):
+        extra = ("  ATTACKS REPORTED" if r["exploited"] else "") + (f"  attack chance {float(r['epss']) * 100:.1f}%" if r["epss"] is not None else "")
+        out.append(f"  [{i:>2}] {r['id']}  score {float(r['score']):.1f} {_syn_cvss_level(r['score'])}  {r['date']}{extra}\n       {r['text'][:180]}")
+    return "\n".join(out)
+
+
+def _syn_intel_save(target, items):
+    with _syn_file_lock:
+        data = _syn_read_json(_SYN_INTEL_FILE, {})
+        if items:
+            data[target] = {"date": f"{datetime.now():%Y-%m-%d}", "items": items}
+        else:
+            data.pop(target, None)
+        _syn_write_json(_SYN_INTEL_FILE, data)
+
+
+def _syn_intel_check(text, sources=("vt", "shodan", "otx"), mine=None, ask=True):
+    """Look something up, print the answers, and offer to put problems with your own things in the Fix-it Plan."""
+    try:
+        kind, value = _syn_indicator(text)
+    except ValueError as e:
+        return f"Cannot check that: {e}."
+    defence_ai.analyze_threat("RECONNAISSANCE", "MEDIUM", f"Lookup: {value}")
+    found, answered, missing = [], 0, False
+    for name, fn in (("VirusTotal", lambda: _syn_vt(kind, value, ask)), ("Shodan", lambda: _syn_shodan(kind, value)),
+                     ("AlienVault OTX", lambda: _syn_otx(kind, value, ask))):
+        if {"VirusTotal": "vt", "Shodan": "shodan"}.get(name, "otx") not in sources:
+            continue
+        try:
+            out, hits = fn()
+            answered += "skipped" not in out
+            missing = missing or "no API key" in out
+        except SynergyFeedError as e:
+            out, hits, missing = f"{name}: {e}.", [], True
+        print("\n" + out)
+        found += hits
+    if not answered:
+        return "Nothing was checked."
+    _syn_timeline_add("lookup", f"{value[:80]}: {len(found)} finding{'s' if len(found) != 1 else ''}")
+    known = value in _syn_read_json(_SYN_INTEL_FILE, {})
+    if not found:
+        if known and len(sources) == 3 and not missing:
+            _syn_intel_save(value, [])
+            return "Nothing bad found. Its old findings were removed from the Fix-it Plan."
+        return "Nothing bad found by the services that answered." + (" Its earlier findings stay in the Fix-it Plan until every service answers." if known else "")
+    if mine is None:
+        mine = known or _syn_ask(f"\nIs {value[:60]} yours to look after? Then its {len(found)} finding(s) go in the Fix-it Plan. (y/N):").lower() == "y"
+    if mine:
+        old = [i for i in _syn_read_json(_SYN_INTEL_FILE, {}).get(value, {}).get("items", [])
+               if len(sources) < 3 and i["title"] not in {f["title"] for f in found}]
+        _syn_intel_save(value, old + found)
+        return "Added to the Fix-it Plan."
+    return "Not added to the Fix-it Plan."
+
+
+def _syn_my_address():
+    ip = str(_syn_http("http://ip-api.com/json/", {}).get("query") or "")
+    if not ip:
+        raise SynergyFeedError("could not find your internet address")
+    return ip
+
+
+def _syn_cve_flow(query):
+    try:
+        where, rows = _syn_cves(query)
+    except SynergyFeedError as e:
+        print(f"\nCVE search: {e}.")
+        return
+    print("\n" + _syn_cve_text(where, rows))
+    if rows:
+        c = _syn_ask("\nIf you use this product, type numbers to add to the Fix-it Plan (for example 1,3), or Enter:")
+        picked = [rows[int(n) - 1] for n in _ai_re.findall(r"\d+", c) if 1 <= int(n) <= len(rows)]
+        for r in picked:
+            _syn_intel_save(r["id"], [{"severity": _syn_cvss_level(r["score"], r["exploited"]), "title": f"{r['id']}: {r['text'][:80]}",
+                                       "fix": "Install the maker's security update. " + ("Attacks have been reported, so do this first." if r["exploited"] else "")}])
+        if picked:
+            print(f"Added {len(picked)} to the Fix-it Plan.")
+
+
+def _syn_screen_intel_saved():
+    while True:
+        data = _syn_read_json(_SYN_INTEL_FILE, {})
+        _clear_screen()
+        print_header("📌 SAVED FINDINGS", extra_info="| shown in the Fix-it Plan until fixed")
+        names = list(data)
+        for i, n in enumerate(names, 1):
+            print(f"\n  [{i}] {n[:70]}  (checked {data[n].get('date')})")
+            for it in data[n].get("items", []):
+                print(f"      {it['severity']:<8} {it['title']}")
+        if not names:
+            print("\n  None.")
+        c = _syn_ask("\nNumber when it is fixed (removes it), or [0] Back:")
+        if not (c.isdigit() and 1 <= int(c) <= len(names)):
+            return
+        _syn_intel_save(names[int(c) - 1], [])
+        _syn_timeline_add("fixed", names[int(c) - 1])
+
+
+def _syn_screen_intel():
+    while True:
+        have = _syn_keys()
+        mark = lambda k: "key saved" if have.get(k) else "needs your key"
+        _clear_screen()
+        print_header("📊 THREAT INTELLIGENCE", extra_info="| live lookups, nothing is scanned")
+        print(f"\n  [1] 🌐 VirusTotal: domain, IP or file hash   ({mark('virustotal')})")
+        print(f"  [2] 🔍 Shodan: IP or domain                  (free; word search {mark('shodan')})")
+        print(f"  [3] 📡 AlienVault OTX: domain, IP or hash    ({mark('otx')})")
+        print("  [4] 🗂️  CVE database: product or CVE number   (free)")
+        print("  [5] 🔎 Check with all three")
+        print("  [6] 🏠 Check my own internet address")
+        print("  [7] 📌 Saved findings     [8] 🔑 API keys     [9] 🧰 Fix-it Plan")
+        print("\n  What you type is sent to the service you pick.")
+        c = _syn_ask("\nNumber, or [0] Back:")
+        try:
+            if c in ("1", "3", "5"):
+                t = _syn_ask("Domain, IP address or file hash:")
+                if t:
+                    print("\n" + _syn_intel_check(t, {"1": ("vt",), "3": ("otx",), "5": ("vt", "shodan", "otx")}[c]))
+            elif c == "2":
+                t = _syn_ask("IP address, domain, or search words:")
+                if not t:
+                    continue
+                try:
+                    _syn_indicator(t)
+                    word = False
+                except ValueError as e:
+                    word = "private" not in str(e)
+                print("\n" + (_syn_shodan_count(t) if word else _syn_intel_check(t, ("shodan",))))
+            elif c == "4":
+                t = _syn_ask("Product name or CVE number:")
+                if t:
+                    _syn_cve_flow(t)
+            elif c == "6":
+                ip = _syn_my_address()
+                print(f"Your internet address is {ip}.")
+                print("\n" + _syn_intel_check(ip, mine=True, ask=False))
+            elif c == "7":
+                _syn_screen_intel_saved()
+                continue
+            elif c == "8":
+                _syn_screen_keys()
+                continue
+            elif c == "9":
+                _syn_screen_fixit()
+                continue
+            else:
+                return
+        except SynergyFeedError as e:
+            print(f"\n⚠️  {e}.")
+        _syn_pause()
+
+
+def _syn_vt_file_offer(sha256):
+    """Used by Malware Analysis: checks a file by its fingerprint. The file itself is never sent."""
+    if _syn_ask("\nCheck this fingerprint with VirusTotal now? The file is not uploaded. (y/N):").lower() == "y":
+        print("\n" + _syn_intel_check(sha256, ("vt",)))
+
+
+# ------------------------------------------------------------------ schedule --
+_SYN_DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+_SYN_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+_SYN_REPEATS = {"none": "once", "daily": "every day", "weekdays": "every weekday", "weekly": "every week", "monthly": "every month"}
+
+
+def _syn_schedule():
+    data = _syn_read_json(_SYN_EVENTS_FILE, {})
+    for k, v in (("events", []), ("day_start", 9), ("day_end", 17), ("weekends", False), ("reminded", [])):
+        data.setdefault(k, v)
+    data["events"] = [e for e in data["events"] if isinstance(e, dict) and _syn_iso_ts(e.get("start"))]
+    return data
+
+
+def _syn_schedule_edit(change):
+    """Read, change and write in one step, because reminders are saved from a background thread."""
+    with _syn_file_lock:
+        data = _syn_schedule()
+        result = change(data)
+        if not _syn_write_json(_SYN_EVENTS_FILE, data, private=True):
+            raise OSError("could not save the schedule")
+        return result
+
+
+def _syn_parse_event(text, now=None):
+    """'Dentist tomorrow 3pm for 45 min', 'Team call every monday 10:00-10:30' -> event dict."""
+    now = now or datetime.now()
+    s = " " + text.strip() + " "
+
+    def take(pattern):
+        nonlocal s
+        m = _ai_re.search(pattern, s, _ai_re.I)
+        if m:
+            s = s[:m.start()] + " " + s[m.end():]
+        return m
+    unit = {"m": 1, "h": 60, "d": 1440, "w": 10080}
+    dayname = r"(mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:r|rs|rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)"
+    month = r"(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
+    remind, repeat, weekday, base, clock, minutes = 10, "none", None, None, None, None
+    m = take(r"\b(?:and )?remind(?: me)? (\d+) ?(m|h|d)[a-z]* (?:before|earlier)\b")
+    if m:
+        remind = int(m.group(1)) * unit[m.group(2).lower()]
+    m = take(r"\bfor (\d+(?:\.\d+)?) ?(m|h)(?:in|ins|inutes?|rs?|ours?)?\b")
+    if m:
+        minutes = round(float(m.group(1)) * unit[m.group(2).lower()])
+    m = take(r"\bin (\d+) ?(m|h|d|w)[a-z]*\b")
+    if m:
+        later = now + timedelta(minutes=int(m.group(1)) * unit[m.group(2).lower()])
+        base = later.date()
+        if m.group(2).lower() in "mh":
+            clock = (later.hour, later.minute)
+    m = take(r"\bevery " + dayname + r"s?\b")
+    if m:
+        repeat, weekday = "weekly", m.group(1)[:3].lower()
+    else:
+        m = take(r"\bevery (weekday|day|week|month)\b|\b(daily|weekly|monthly)\b")
+        if m:
+            repeat = {"weekday": "weekdays", "day": "daily", "week": "weekly", "month": "monthly"}.get((m.group(1) or "").lower(), (m.group(2) or "").lower())
+    y = mo = d = None
+    m = take(r"\b(?:on )?(\d{4})-(\d{1,2})-(\d{1,2})\b")
+    if m:
+        y, mo, d = map(int, m.groups())
+    if not m:
+        m = take(r"\b(?:on )?" + month + r" (\d{1,2})(?:st|nd|rd|th)?\b(?!:)(?:,? (\d{4})\b)?")
+        if m:
+            mo, d, y = _SYN_MONTHS.index(m.group(1).lower()) + 1, int(m.group(2)), int(m.group(3) or 0) or None
+    if not m:
+        m = take(r"\b(?:on )?(\d{1,2})(?:st|nd|rd|th)? (?:of )?" + month + r"(?:,? (\d{4}))?(?= )")
+        if m:
+            mo, d, y = _SYN_MONTHS.index(m.group(2).lower()) + 1, int(m.group(1)), int(m.group(3) or 0) or None
+    if not m:
+        m = take(r"\b(?:on )?(\d{1,2})/(\d{1,2})(?:/(\d{4}))?\b")
+        if m:
+            mo, d, y = int(m.group(1)), int(m.group(2)), int(m.group(3) or 0) or None
+    if d:
+        try:
+            base = datetime(y or now.year, mo, d).date()
+            if not y and base < now.date():
+                base = datetime(now.year + 1, mo, d).date()
+        except ValueError:
+            raise ValueError("that date does not exist")
+    if base is None:
+        m = take(r"\b(today|tonight|tomorrow)\b")
+        if m:
+            base = (now + timedelta(days=m.group(1).lower() == "tomorrow")).date()
+    if base is None and weekday is None:
+        m = take(r"\b(?:on |next |this )?" + dayname + r"\b")
+        if m:
+            weekday = m.group(1)[:3].lower()
+
+    def hour(h, mi, ap):
+        h, mi = int(h), int(mi or 0)
+        if ap:
+            if not 1 <= h <= 12:
+                raise ValueError("that time does not exist")
+            h = h % 12 + (12 if ap.lower() == "pm" else 0)
+        if h > 23 or mi > 59:
+            raise ValueError("that time does not exist")
+        return h, mi
+    if clock is None:
+        m = _ai_re.search(r"\b(?:at |from )?(\d{1,2})(?::(\d{2}))? ?(am|pm)? ?(?:-|–|to|until) ?(\d{1,2})(?::(\d{2}))? ?(am|pm)?\b", s, _ai_re.I)
+        if m and any(m.group(i) for i in (2, 3, 5, 6)):
+            s = s[:m.start()] + " " + s[m.end():]
+            end = hour(m.group(4), m.group(5), m.group(6))
+            clock = hour(m.group(1), m.group(2), m.group(3) or m.group(6))
+            if not m.group(3) and m.group(6) and clock > end:
+                clock = hour(m.group(1), m.group(2), "am")
+            minutes = (end[0] * 60 + end[1] - clock[0] * 60 - clock[1]) % 1440 or None
+        else:
+            m = take(r"\b(?:at )?(\d{1,2}):(\d{2}) ?(am|pm)?\b") or take(r"\b(?:at )?(\d{1,2})()? ?(am|pm)\b")
+            if m:
+                clock = hour(*m.groups())
+            else:
+                m = take(r"\b(?:at )?(noon|midday|midnight)\b")
+                if m:
+                    clock = (0, 0) if m.group(1).lower() == "midnight" else (12, 0)
+                else:
+                    m = take(r"\bat (\d{1,2})\b")
+                    if m:                               # "at 3" means the afternoon
+                        clock = hour(m.group(1), 0, None)
+                        clock = (clock[0] + 12, 0) if 1 <= clock[0] <= 7 else clock
+    if base is None and weekday is None and clock is None and repeat == "none":
+        raise ValueError("no day or time found, for example 'Dentist tomorrow 3pm'")
+    all_day = clock is None
+    h, mi = clock or (0, 0)
+    given = base is not None
+    day = base or now.date()
+    if weekday:
+        want = next(i for i, n in enumerate(_SYN_DAYS) if n.startswith(weekday))
+        day += timedelta(days=(want - day.weekday()) % 7)
+    start = datetime(day.year, day.month, day.day, h, mi)
+    passed = start.date() < now.date() if all_day else start <= now
+    if passed:
+        if given and repeat == "none":
+            raise ValueError("that time has already passed")
+        if repeat != "monthly":
+            start += timedelta(days=7 if weekday or repeat == "weekly" else 1)
+    while repeat == "weekdays" and start.weekday() > 4:
+        start += timedelta(days=1)
+    title = _ai_re.sub(r"\s+", " ", s).strip(" ,.;-")
+    title = _ai_re.sub(r"^(?:to|on|at)\s+|\s+(?:on|at|from|and)$", "", title, flags=_ai_re.I).strip(" ,.;-") or "Event"
+    return {"title": title[:80], "start": start.isoformat(timespec="minutes"), "minutes": 0 if all_day else min(minutes or 60, 1440),
+            "all_day": all_day, "repeat": repeat, "remind": remind, "skip": []}
+
+
+def _syn_occurrences(a, b, events=None):
+    """[(start, end, event)] that touch the time between a and b, in order."""
+    out = []
+    for e in _syn_schedule()["events"] if events is None else events:
+        first = datetime.fromisoformat(e["start"])
+        length = timedelta(days=1) if e.get("all_day") else timedelta(minutes=e.get("minutes") or 60)
+        rep, starts = e.get("repeat", "none"), []
+        if rep == "none":
+            starts = [first]
+        elif rep == "monthly":
+            y, m = max((first.year, first.month), ((a - length).year, (a - length).month))
+            while datetime(y, m, 1) <= b:
+                try:
+                    starts.append(first.replace(year=y, month=m))
+                except ValueError:
+                    pass                                # no 31st in this month
+                y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+        else:
+            step = 7 if rep == "weekly" else 1
+            jump = max(0, ((a - length) - first).days // step)
+            s = first + timedelta(days=jump * step)
+            while s <= b:
+                if rep != "weekdays" or s.weekday() < 5:
+                    starts.append(s)
+                s += timedelta(days=step)
+        for s in starts:
+            if s >= first and s < b and s + length > a and f"{s:%Y-%m-%d}" not in (e.get("skip") or []):
+                out.append((s, s + length, e))
+    return sorted(out, key=lambda x: (x[0], x[1]))
+
+
+def _syn_when(s, e, ev):
+    return f"{s:%a %d %b}, all day" if ev.get("all_day") else f"{s:%a %d %b %H:%M}-{e:%H:%M}"
+
+
+def _syn_clashes(new, days=92):
+    """Existing events that overlap the new one, over the next three months."""
+    if new.get("all_day"):
+        return []
+    a = datetime.fromisoformat(new["start"])
+    b = a + timedelta(days=days if new["repeat"] != "none" else 2)
+    busy = [o for o in _syn_occurrences(a, b) if not o[2].get("all_day") and o[2].get("id") != new.get("id")]
+    return [(s, o) for s, e, _n in _syn_occurrences(a, b, [new]) for o in busy if o[0] < e and s < o[1]]
+
+
+def _syn_free_slots(minutes, days=7, count=6, now=None):
+    """[(start, end of that free gap)] inside your working hours."""
+    now = now or datetime.now()
+    cfg, need, out = _syn_schedule(), timedelta(minutes=minutes), []
+    busy = [(s, e) for s, e, ev in _syn_occurrences(now, now + timedelta(days=days + 1)) if not ev.get("all_day")]
+    for i in range(days + 1):
+        day = (now + timedelta(days=i)).replace(hour=0, minute=0, second=0, microsecond=0)
+        if day.weekday() > 4 and not cfg["weekends"]:
+            continue
+        t, end = day + timedelta(hours=cfg["day_start"]), day + timedelta(hours=cfg["day_end"])
+        if t < now:
+            t = now.replace(second=0, microsecond=0) + timedelta(minutes=15 - now.minute % 15)
+        for s, e in busy + [(end, end)]:
+            if s >= end:
+                s = e = end
+            if e <= t:
+                continue
+            if s - t >= need:
+                out.append((t, s))
+            t = max(t, e)
+            if t >= end:
+                break
+    return out[:count]
+
+
+def _syn_free_text(minutes=60, days=7):
+    slots = _syn_free_slots(minutes, days)
+    cfg = _syn_schedule()
+    if not slots:
+        return f"No free {minutes} minutes in the next {days} days between {cfg['day_start']}:00 and {cfg['day_end']}:00."
+    return f"Free for {minutes} minutes or more:\n" + "\n".join(f"  {a:%a %d %b}  {a:%H:%M} to {b:%H:%M}" for a, b in slots)
+
+
+def _syn_agenda_text(first=0, days=1):
+    today = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+    a, b = today + timedelta(days=first), today + timedelta(days=first + days)
+    occ = _syn_occurrences(a, b)
+    name = "today" if (first, days) == (0, 1) else "tomorrow" if (first, days) == (1, 1) else f"in the next {days} days"
+    if not occ:
+        return f"No events {name}."
+    lines, timed = [], [o for o in occ if not o[2].get("all_day")]
+    for s, e, ev in occ:
+        lines.append(f"  {_syn_when(s, e, ev):<26} {ev['title']}")
+    for i, x in enumerate(timed):
+        for y in timed[i + 1:]:
+            if y[0] < x[1]:
+                lines.append(f"  ⚠️ Clash: {x[2]['title']} and {y[2]['title']} at {y[0]:%a %H:%M}")
+    return f"{len(occ)} event{'s' if len(occ) != 1 else ''} {name}:\n" + "\n".join(lines)
+
+
+def _syn_add_event(event, interactive=True):
+    """Shows what was understood, warns about clashes, and saves only after a yes."""
+    s = datetime.fromisoformat(event["start"])
+    e = s + timedelta(minutes=event["minutes"])
+    print(f"\n  {BOLD}{event['title']}{RESET}\n  {_syn_when(s, e, event)}, {_SYN_REPEATS[event['repeat']]}, "
+          + ("reminder at 9:00" if event["all_day"] else f"reminder {event['remind']} min before"))
+    hits = _syn_clashes(event)
+    if hits:
+        print(f"\n  ⚠️ This clashes with {len(hits)} event{'s' if len(hits) != 1 else ''}:")
+        for _s, (bs, be, bev) in hits[:4]:
+            print(f"     {_syn_when(bs, be, bev)}  {bev['title']}")
+        free = _syn_free_slots(event["minutes"], 14, 1)
+        c = _syn_ask("\nSave anyway (y)" + (f", move to {free[0][0]:%a %d %b %H:%M} (m)" if free and event["repeat"] == "none" else "") + ", or Enter to cancel:").lower()
+        if c == "m" and free and event["repeat"] == "none":
+            event = dict(event, start=free[0][0].isoformat(timespec="minutes"))
+        elif c != "y":
+            return "Not saved."
+    elif _syn_ask("\nSave it? (y/N):").lower() != "y":
+        return "Not saved."
+
+    def change(data):
+        event["id"] = event.get("id") or max([int(x.get("id") or 0) for x in data["events"]] + [0]) + 1
+        data["events"] = [x for x in data["events"] if x.get("id") != event["id"]] + [event]
+    _syn_schedule_edit(change)
+    s = datetime.fromisoformat(event["start"])
+    return f"Saved: {event['title']}, {_syn_when(s, s + timedelta(minutes=event['minutes']), event)}."
+
+
+def _syn_pick_event():
+    now = datetime.now()
+    seen, rows = set(), []
+    for s, e, ev in _syn_occurrences(now, now + timedelta(days=370)):
+        if ev["id"] not in seen:
+            seen.add(ev["id"])
+            rows.append((s, e, ev))
+    if not rows:
+        print("No upcoming events.")
+        return None
+    for i, (s, e, ev) in enumerate(rows[:30], 1):
+        print(f"  [{i}] {_syn_when(s, e, ev)}  {ev['title']}" + (f"  ({_SYN_REPEATS[ev['repeat']]})" if ev["repeat"] != "none" else ""))
+    c = _syn_ask("\nNumber, or Enter to cancel:")
+    return rows[int(c) - 1] if c.isdigit() and 1 <= int(c) <= len(rows[:30]) else None
+
+
+def _syn_screen_schedule():
+    """Returns 'tips' when the original scheduling tips were asked for."""
+    while True:
+        cfg = _syn_schedule()
+        _clear_screen()
+        print_header("🤖 SMART SCHEDULING ASSISTANT", extra_info="| your own events, kept on this computer")
+        print("\n" + _syn_agenda_text(0, 7))
+        c = _syn_ask("\n[A] Add  [M] Move  [D] Delete  [F] Find free time  [S] Settings  [T] Scheduling tips  [0] Back:").upper()
+        if c in ("0", ""):
+            return None
+        if c == "T":
+            return "tips"
+        try:
+            if c == "A":
+                print("  For example: Dentist tomorrow 3pm for 45 min  /  Team call every monday 10:00-10:30  /  Mum's birthday may 4")
+                t = _syn_ask("Event:")
+                if not t:
+                    continue
+                print(_syn_add_event(_syn_parse_event(t)))
+            elif c == "M":
+                row = _syn_pick_event()
+                if not row:
+                    _syn_pause()
+                    continue
+                ev = row[2]
+                t = _syn_ask("New day and time (for example friday 14:00):")
+                if not t:
+                    continue
+                new = _syn_parse_event(t)
+                lasts = _ai_re.search(r"\bfor \d|\d ?(?:-|–|to|until) ?\d", t)
+                keep = {"title": ev["title"], "id": ev["id"], "remind": ev["remind"], "repeat": new["repeat"] if new["repeat"] != "none" else ev["repeat"]}
+                if not lasts and not new["all_day"] and not ev["all_day"]:
+                    keep["minutes"] = ev["minutes"]
+                print(_syn_add_event(dict(new, **keep)))
+            elif c == "D":
+                row = _syn_pick_event()
+                if row:
+                    s, _e, ev = row
+                    one = ev["repeat"] != "none" and _syn_ask(f"[1] Only {s:%a %d %b}, or [2] the whole series?") != "2"
+                    if _syn_ask(f"Delete '{ev['title']}'" + (f" on {s:%a %d %b}" if one else "") + "? (y/N):").lower() == "y":
+                        def change(data):
+                            if one:
+                                next(x for x in data["events"] if x["id"] == ev["id"]).setdefault("skip", []).append(f"{s:%Y-%m-%d}")
+                            else:
+                                data["events"] = [x for x in data["events"] if x["id"] != ev["id"]]
+                        _syn_schedule_edit(change)
+                        print("Deleted.")
+            elif c == "F":
+                n = _syn_ask("How many minutes do you need? [60]:") or "60"
+                print("\n" + _syn_free_text(max(5, min(int(n), 720)), 14))
+            elif c == "S":
+                a = _syn_ask(f"Day starts at hour [{cfg['day_start']}]:") or cfg["day_start"]
+                b = _syn_ask(f"Day ends at hour [{cfg['day_end']}]:") or cfg["day_end"]
+                a, b = int(a), int(b)
+                if not 0 <= a < b <= 24:
+                    raise ValueError("the day must end after it starts")
+                w = _syn_ask("Include weekends when looking for free time? (y/N):").lower() == "y"
+                _syn_schedule_edit(lambda data: data.update(day_start=a, day_end=b, weekends=w))
+                print("Saved.")
+            else:
+                continue
+        except ValueError as e:
+            print(f"⚠️  {'Please type a number' if 'invalid literal' in str(e) else str(e).capitalize()}.")
+        except OSError as e:
+            print(f"⚠️  {str(e).capitalize()}.")
+        _syn_pause()
+
+
+def _syn_due_reminders(now=None):
+    """Events whose reminder time has come and that were not announced yet."""
+    now = now or datetime.now()
+    data = _syn_schedule()
+    if not data["events"]:
+        return []
+    done, due = set(data["reminded"]), []
+    longest = max(int(e.get("remind") or 0) for e in data["events"])
+    for s, _e, ev in _syn_occurrences(now - timedelta(minutes=30), now + timedelta(minutes=longest + 1)):
+        at = s + timedelta(hours=9) if ev.get("all_day") else s - timedelta(minutes=int(ev.get("remind") or 0))
+        late = s + (timedelta(days=1) if ev.get("all_day") else timedelta(minutes=30))
+        key = f"{ev['id']}@{s.isoformat(timespec='minutes')}"
+        if at <= now < late and key not in done:
+            due.append((key, s, ev))
+    if due:
+        _syn_schedule_edit(lambda d: d.update(reminded=(d["reminded"] + [k for k, _s, _ev in due])[-300:]))
+    return due
+
+
+def _syn_notify(text):
+    """A sound on Windows, a desktop notice on Linux where available. The status line always shows it."""
+    try:
+        if os.name == "nt":
+            import winsound
+            winsound.MessageBeep()
+        elif shutil.which("notify-send") and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+            subprocess.Popen(["notify-send", "pythonOScmd", text], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception:
+        pass
+
+
+def _syn_reminder_tick():
+    for _key, s, ev in _syn_due_reminders():
+        text = f"Reminder: {ev['title']}" + (" today" if ev.get("all_day") else f" at {s:%H:%M}")
+        SYNERGY.toast(text)
+        _syn_timeline_add("reminder", ev["title"])
+        _syn_notify(text)
+
+
+def _syn_next_event_text(minutes=60):
+    now = datetime.now()
+    for s, e, ev in _syn_occurrences(now, now + timedelta(minutes=minutes)):
+        if ev.get("all_day"):
+            continue
+        left = int((s - now).total_seconds() // 60) + 1
+        return f"📅 {ev['title'][:24]} " + (f"until {e:%H:%M}" if s <= now else f"in {left} min")
+    return None
+
+
+def _syn_print_reminders():
+    """In the AI console: show notices that arrived while you were typing."""
+    for t in list(SYNERGY.toasts):
+        if not t["shown"] and t["text"].startswith("Reminder:"):
+            t["shown"] = True
+            print(f"\n🔔 {t['text']}")
+
+
+# ------------------------------------------------------------ console phrases --
+def _ai_personal(text, interactive=True):
+    """Schedule and lookup phrases. Always answered here, never by an online model. None if it is neither."""
+    raw = text.strip().rstrip("?!. ")
+    low = raw.lower()
+    m = _ai_re.match(r"(?:what(?:'s| is|s)? (?:is )?(?:on|planned|happening)|my (?:events|schedule|agenda|calendar)|agenda|events|(?:do i have )?anything)(?: (?:on|for))?(?: (?:my )?(?:calendar|schedule|agenda))?(?: (today|tomorrow|this week|next week))?$", low)
+    if m:
+        first, days = {"today": (0, 1), "tomorrow": (1, 1), None: (0, 7)}.get(m.group(1), (0, 7))
+        if m.group(1) == "next week":
+            first = 7 - datetime.now().weekday()
+        return _syn_agenda_text(first, days)
+    if _ai_re.match(r"(?:when am i|find|show)(?: me)?(?: my)? free\b", low):
+        n = _ai_re.search(r"(\d+(?:\.\d+)?) ?(h|m)", low)
+        return _syn_free_text(max(5, min(720, round(float(n.group(1)) * (60 if n.group(2) == "h" else 1)))) if n else 60)
+    m = _ai_re.match(r"am i (?:free|busy)\s+(.+)", low)
+    if m:
+        try:
+            ev = _syn_parse_event(m.group(1))
+        except ValueError as e:
+            return f"I need a day or time: {e}."
+        s = datetime.fromisoformat(ev["start"])
+        if ev["all_day"]:
+            return _syn_agenda_text((s.date() - datetime.now().date()).days, 1)
+        hits = _syn_clashes(dict(ev, repeat="none"))
+        return (f"Yes, {s:%a %d %b %H:%M} is free for an hour." if low.startswith("am i free") else f"No, {s:%a %d %b %H:%M} is free.") if not hits else \
+            "You have: " + "; ".join(f"{o[2]['title']} {o[0]:%H:%M}-{o[1]:%H:%M}" for _s, o in hits[:4])
+    m = _ai_re.match(r"(remind me (?:to |about |that )?|(?:add|new|create|schedule)(?: an?)?(?: new)? (?:event|appointment|meeting|reminder):? |(?:add|schedule|book) )(.+)", raw, _ai_re.I)
+    if m:
+        clear = m.group(1).lower().startswith("remind") or _ai_re.search(r"event|appointment|meeting|reminder", m.group(1), _ai_re.I)
+        try:
+            ev = _syn_parse_event(m.group(2))
+        except ValueError as e:
+            return f"Not added: {e}." if clear else None
+        return _syn_add_event(ev) if interactive else f"Event understood: {ev['title']}, {ev['start']}."
+    m = _ai_re.match(r"(?:look up |lookup |search |show |what is |find )?(cve-\d{4}-\d{4,})$|(?:look up |search |show |find )?(?:cves?|vulnerabilities|security holes) (?:for |in |of )?(.+)$", low)
+    if m and interactive:
+        q = m.group(1) or m.group(2)
+        if _syn_ask(f"Search the online CVE database for '{q}'? (y/N):").lower() != "y":
+            return "Not searched."
+        _syn_cve_flow(q)
+        return "Done."
+    m = _ai_re.match(r"(?:check|look up|lookup|is)\s+(?:if |whether )?(\S+)(?: is)?(?: (?:safe|dangerous|malicious|ok|for threats))?$", low)
+    if m and interactive:
+        if m.group(1) in ("my", "myself"):
+            return None
+        try:
+            _k, v = _syn_indicator(m.group(1))
+        except ValueError:
+            return None
+        if _syn_ask(f"Send '{v}' to VirusTotal, Shodan and AlienVault? (y/N):").lower() != "y":
+            return "Not checked."
+        return _syn_intel_check(m.group(1))
+    return None
+
+
+_SYN_STEPS["agenda"] = ("Today's events", lambda: _syn_agenda_text(0, 1))
+_SYN_STEPS["tomorrow"] = ("Tomorrow's events", lambda: _syn_agenda_text(1, 1))
+_SYN_BUILTIN_ROUTINES["Morning check"].insert(1, "agenda")
+_SYN_BUILTIN_ROUTINES["Evening wrap-up"].insert(1, "tomorrow")
+_AI_COMMANDS.update({"/events": _syn_screen_schedule, "/intel": _syn_screen_intel})
+_SYN_EXTRA_FEATURES.update({
+    "Schedule": ("general", _syn_screen_schedule, "Schedule and Events", None),
+    "Threat_Intelligence": ("general", _syn_screen_intel, "Threat Intelligence", None)})
+
+
+def _synergy_install_part5():
+    sample = SYNERGY.sample
+
+    def _sample():
+        c = sample()
+        try:
+            _syn_reminder_tick()
+        except Exception:
+            pass
+        return c
+    SYNERGY.sample = _sample
+    SYNERGY._launch_cache = None
+
+
+_synergy_install_part5()
+
+# ================================================================================
+# SYNERGY LAYER, PART 6 (v27.0): log and file tools that work on Windows and Linux,
+# and real figures for the monitor widgets
+# ================================================================================
+_SYN_CALLS_FILE = os.path.join(DB_DIR, "synergy_calls.json")
+_SYN_START = time.time()
+
+
+def _syn_run(cmd, timeout=60, env=None):
+    """(exit code, text). A list of arguments, never a shell line, so odd file names are harmless."""
+    try:
+        r = subprocess.run(cmd, capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL, env=env)
+    except FileNotFoundError:
+        return None, "not installed"
+    except subprocess.TimeoutExpired:
+        return None, "took too long"
+    except OSError as e:
+        return None, str(e)
+    raw = r.stdout or r.stderr or b""
+    for enc in ("utf-8-sig", "mbcs" if os.name == "nt" else "latin-1", "latin-1"):
+        try:
+            return r.returncode, raw.decode(enc)
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return r.returncode, raw.decode("utf-8", "replace")
+
+
+def _syn_journal(args, days, may_ask=False):
+    """Text from the Linux journal. Raises when it is hidden from this account, because an empty answer would look like good news."""
+    cmd = ["journalctl", "--no-pager", "--since", f"{days} days ago"] + args
+
+    def read(c):
+        try:
+            return subprocess.run(c, stdout=subprocess.PIPE, stderr=None if c[0] == "sudo" else subprocess.PIPE, timeout=120,
+                                  env=dict(os.environ, LC_ALL="C"))
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+    r = read(cmd)
+    note = (r.stderr or b"").decode("utf-8", "replace") if r else ""
+    if r is None or r.returncode != 0 or "not seeing messages" in note or "No journal files" in note or "ermission" in note:
+        if "No journal files" in note and "ermission" not in note:
+            raise SynLogError("this system keeps no journal")
+        if may_ask and shutil.which("sudo") and _syn_ask("The system journal needs administrator rights. Read it with sudo? (y/N):").lower() == "y":
+            r = read(["sudo"] + cmd)
+            if r is not None and r.returncode == 0:
+                return r.stdout.decode("utf-8", "replace")
+        raise SynLogError("the system journal can only be read by an administrator")
+    return r.stdout.decode("utf-8", "replace")
+
+
+def _syn_path(prompt):
+    """A path the user typed or dragged in (Windows adds quotes when dragging)."""
+    p = _syn_ask(prompt).strip().strip("\"'")
+    return os.path.abspath(os.path.expanduser(p)) if p else ""
+
+
+# ---------------------------------------------------------------- sign-in logs --
+_SYN_LOGON_TYPES = {"2": "at this computer", "3": "over the network", "7": "unlock", "8": "over the network",
+                    "10": "Remote Desktop", "11": "at this computer"}
+
+
+_SYN_AUDIT_NOTE = ("\nSome Windows editions do not record failed sign-ins unless that is switched on (Local Security Policy, Advanced "
+                   "Audit Policy, Audit Logon, Failure)." if os.name == "nt" else "")
+
+
+class SynLogError(Exception):
+    pass
+
+
+def _syn_parse_windows_events(xml_text):
+    """wevtutil XML -> [{t, ok, user, ip, how}], newest first."""
+    import xml.etree.ElementTree as ET
+    text = _ai_re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", xml_text)
+    text = _ai_re.sub(r"<\?xml[^>]*\?>", "", text)
+    text = _ai_re.sub(r"\sxmlns=(['\"]).*?\1", "", text)
+    if "<!DOCTYPE" in text or "<!ENTITY" in text:
+        raise SynLogError("the event log text was not in the expected form")
+    if not text.lstrip().startswith("<Events"):
+        text = f"<Events>{text}</Events>"
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError:
+        raise SynLogError("the event log text could not be read")
+    out = []
+    for ev in root.iter("Event"):
+        num, when = ev.findtext("System/EventID"), ev.find("System/TimeCreated")
+        data = {d.get("Name"): (d.text or "").strip() for d in ev.findall("EventData/Data")}
+        user, kind = data.get("TargetUserName", "?"), data.get("LogonType", "")
+        if num not in ("4624", "4625") or when is None or (num == "4624" and _ai_re.match(r"(DWM|UMFD)-\d+$|.*\$$|SYSTEM$|ANONYMOUS LOGON$", user, _ai_re.I)):
+            continue
+        try:
+            stamp = datetime.strptime(when.get("SystemTime", "")[:19] + "+0000", "%Y-%m-%dT%H:%M:%S%z").timestamp()
+        except ValueError:
+            continue
+        ip = data.get("IpAddress", "-")
+        out.append({"t": stamp, "ok": num == "4624", "user": user or "?", "how": _SYN_LOGON_TYPES.get(kind, "other"),
+                    "ip": "" if ip in ("-", "", "127.0.0.1", "::1") else ip.replace("::ffff:", "")})
+    return out
+
+
+def _syn_parse_linux_log(text, now=None):
+    """sshd, sudo and login lines -> the same records."""
+    now, out = now or datetime.now(), []
+    for line in text.splitlines():
+        ok = None
+        m = _ai_re.search(r"Failed \S+ for (?:invalid user )?(\S*) from (\S+)", line)
+        if m:
+            ok = False
+        else:
+            m = _ai_re.search(r"Accepted \S+ for (\S+) from (\S+)", line)
+            if m:
+                ok = True
+            elif "sshd" not in line:
+                m = _ai_re.search(r"authentication failure;.*?(?:rhost=(\S*)).*?\buser=(\S+)", line)
+                if m:
+                    ok, m = False, (None, m.group(2), m.group(1))
+                else:
+                    m = _ai_re.search(r"(?:login|gdm\S*|sddm\S*|lightdm)\S*\(?\S*\)?: session opened for user (\w[\w.-]*)", line)
+                    if m:
+                        ok, m = True, (None, m.group(1), "")
+        if ok is None:
+            continue
+        d = _ai_re.match(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)|([A-Z][a-z]{2} [ \d]\d \d\d:\d\d:\d\d)", line)
+        if not d:
+            continue
+        try:
+            if d.group(1):
+                when = datetime.strptime(d.group(1), "%Y-%m-%dT%H:%M:%S")
+            else:
+                when = datetime.strptime(f"{now.year} {d.group(2)}", "%Y %b %d %H:%M:%S")
+                if when > now + timedelta(days=1):
+                    when = when.replace(year=now.year - 1)
+        except ValueError:
+            continue
+        g = m if isinstance(m, tuple) else (None, m.group(1), m.group(2))
+        out.append({"t": when.timestamp(), "ok": ok, "user": g[1] or "?", "ip": g[2] or "", "how": "SSH" if "sshd" in line else "at this computer"})
+    return out[::-1]
+
+
+def _syn_signins(days=30, may_ask=True):
+    """Sign-in records of this computer. Raises SynLogError with what to do when they cannot be read."""
+    if os.name == "nt":
+        ms, rows = days * 86400000, []
+        for query in (f"*[System[(EventID=4625) and TimeCreated[timediff(@SystemTime) <= {ms}]]]",
+                      f"*[System[(EventID=4624) and TimeCreated[timediff(@SystemTime) <= {ms}]] and EventData[Data[@Name='LogonType']='2' "
+                      "or Data[@Name='LogonType']='7' or Data[@Name='LogonType']='10' or Data[@Name='LogonType']='11']]"):
+            code, text = _syn_run(["wevtutil", "qe", "Security", f"/q:{query}", "/c:1500", "/rd:true", "/f:xml", "/e:Events"], 90)
+            if code != 0:
+                import ctypes
+                try:
+                    admin = bool(ctypes.windll.shell32.IsUserAnAdmin())
+                except Exception:
+                    admin = False
+                if not admin:
+                    raise SynLogError("Windows only shows its Security log to administrators. Close the program, right-click "
+                                      "pythonOScmd and choose 'Run as administrator', then come back here")
+                raise SynLogError(f"Windows could not read its Security log: {text.strip()[:160] or 'no reason given'}")
+            rows += _syn_parse_windows_events(text)
+        return sorted(rows, key=lambda r: -r["t"])
+    since = time.time() - days * 86400
+    path = next((p for p in ("/var/log/auth.log", "/var/log/secure") if os.path.exists(p)), None)
+    text = None
+    if path:
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as f:
+                text = f.read()
+        except PermissionError:
+            if may_ask and shutil.which("sudo") and _syn_ask(f"{path} needs administrator rights. Read it with sudo? (y/N):").lower() == "y":
+                r = subprocess.run(["sudo", "cat", path], stdout=subprocess.PIPE)
+                text = r.stdout.decode("utf-8", "replace") if r.returncode == 0 else None
+            if text is None:
+                raise SynLogError(f"{path} can only be read by an administrator")
+        except OSError as e:
+            raise SynLogError(f"{path} could not be read ({e.strerror})")
+    elif shutil.which("journalctl"):
+        text = _syn_journal(["-o", "short-iso", "-n", "20000", "_COMM=sshd", "_COMM=sshd-session", "_COMM=login", "_COMM=sudo", "_COMM=su"], days, may_ask)
+    else:
+        raise SynLogError("no sign-in log was found on this system")
+    return [r for r in _syn_parse_linux_log(text) if r["t"] >= since]
+
+
+def _syn_count(rows, key, n=8):
+    c = {}
+    for r in rows:
+        v = r[key]
+        if v:
+            c[v] = c.get(v, 0) + 1
+    return sorted(c.items(), key=lambda x: (-x[1], x[0]))[:n]
+
+
+def _syn_signin_line(r):
+    return (f"  {datetime.fromtimestamp(r['t']):%d %b %H:%M}  {'signed in' if r['ok'] else 'FAILED   '}  {_ai_clean(r['user'])[:24]:<24} "
+            f"{r['how']}{' from ' + _ai_clean(r['ip'])[:45] if r['ip'] else ''}")
+
+
+def _syn_failed_report(rows):
+    """(text, findings) for failed sign-ins."""
+    bad = [r for r in rows if not r["ok"]]
+    if not bad:
+        return "No failed sign-ins recorded in this period." + _SYN_AUDIT_NOTE, []
+    day = [r for r in bad if time.time() - r["t"] < 86400]
+    out = [f"{len(bad)} failed sign-ins, {len(day)} of them in the last 24 hours."]
+    out += ["", "By account:"] + [f"  {n:>5}  {_ai_clean(u)[:40]}" for u, n in _syn_count(bad, "user")]
+    ips = _syn_count(bad, "ip")
+    if ips:
+        out += ["", "By address:"] + [f"  {n:>5}  {_ai_clean(i)[:45]}" for i, n in ips]
+    found = []
+    good = {(r["ip"], r["user"]): r["t"] for r in reversed(rows) if r["ok"] and r["ip"]}
+    for ip, n in ips:
+        if n >= 10:
+            found.append({"severity": "HIGH", "title": f"{n} failed sign-ins from {ip}",
+                          "fix": "Block that address in the firewall and use long passwords. Turn remote sign-in off if you do not need it."})
+        names = {r["user"] for r in bad if r["ip"] == ip}
+        first = min(r["t"] for r in bad if r["ip"] == ip)
+        hit = [u for u in names if good.get((ip, u), 0) > first]
+        if n >= 5 and hit:
+            found.append({"severity": "CRITICAL", "title": f"{ip} got in as {hit[0]} after {n} failed tries",
+                          "fix": "If that was not you, change the password now and check the account."})
+    if not found and len(day) >= 10:
+        found.append({"severity": "MEDIUM", "title": f"{len(day)} failed sign-ins in one day", "fix": "Find out who or what keeps trying."})
+    out += ["", "Latest:"] + [_syn_signin_line(r) for r in bad[:10]]
+    return "\n".join(out), found
+
+
+def _syn_hours_report(rows):
+    good = [r for r in rows if r["ok"]]
+    if not good:
+        return "No successful sign-ins recorded in this period."
+    hours = [0] * 24
+    for r in good:
+        hours[datetime.fromtimestamp(r["t"]).hour] += 1
+    top = max(hours)
+    out = [f"{len(good)} sign-ins by hour of the day:"]
+    out += [f"  {h:02d}:00 {'█' * max(1, round(30 * n / top))} {n}" for h, n in enumerate(hours) if n]
+    if len(good) < 10:
+        return "\n".join(out + ["", "Too few sign-ins to say what is unusual (at least 10 are needed)."])
+    near = lambda h: sum(hours[(h + d) % 24] for d in (-1, 0, 1))
+    rare = [r for r in good if near(datetime.fromtimestamp(r["t"]).hour) <= max(1, len(good) * 0.05)]
+    out += ["", "Outside the usual hours:" if rare else "None stand out from the usual hours."] + [_syn_signin_line(r) for r in rare[:10]]
+    return "\n".join(out)
+
+
+def _syn_places_report(rows):
+    """Countries of the public addresses in the sign-in log. The addresses go to ip-api.com after a yes."""
+    import ipaddress
+    ips = []
+    for ip, n in _syn_count(rows, "ip", 500):
+        try:
+            if ipaddress.ip_address(ip).is_global:
+                ips.append((ip, n))
+        except ValueError:
+            pass
+    if not ips:
+        return "No sign-ins or attempts from the internet, only from this computer or your own network."
+    ips = ips[:15]
+    if _syn_ask(f"Look up the countries of {len(ips)} address(es) at ip-api.com? (y/N):").lower() != "y":
+        return "\n".join(f"  {n:>5}  {ip}" for ip, n in ips)
+    out, okc = ["  tries  address and place"], {}
+    for ip, n in ips:
+        try:
+            d = _syn_cached_feed(("geo", ip), 3600, lambda ip=ip: _syn_http(f"http://ip-api.com/json/{ip}", {}))
+            place = ", ".join(_ai_clean(x) for x in (d.get("city"), d.get("country")) if x) or "unknown"
+        except SynergyFeedError as e:
+            return "\n".join(out + [f"  Stopped: {e}."])
+        won = any(r["ok"] and r["ip"] == ip for r in rows)
+        if won and d.get("country"):
+            okc[d["country"]] = okc.get(d["country"], 0) + 1
+        out.append(f"  {n:>5}  {ip}  {place}{'  SIGNED IN' if won else ''}")
+    if len(okc) > 1:
+        out.append(f"\n  Successful sign-ins came from {len(okc)} countries. Check that they were all you.")
+    return "\n".join(out)
+
+
+def _syn_web_logs():
+    import glob
+    pats = (["C:\\inetpub\\logs\\LogFiles\\*\\*.log", "C:\\xampp\\apache\\logs\\access.log", "C:\\nginx\\logs\\access.log",
+             "C:\\Apache24\\logs\\access.log"] if os.name == "nt" else
+            ["/var/log/apache2/access.log", "/var/log/httpd/access_log", "/var/log/nginx/access.log"])
+    return sorted((p for pat in pats for p in glob.glob(pat)), key=os.path.getmtime, reverse=True)
+
+
+def _syn_web_report(lines):
+    """Works for Apache/Nginx and IIS logs."""
+    fields, rows = None, []
+    for ln in lines:
+        if ln.startswith("#Fields:"):
+            fields = ln.split()[1:]
+            continue
+        if fields:
+            d = dict(zip(fields, ln.split()))
+            if "sc-status" in d:
+                q = d.get("cs-uri-query", "-")
+                rows.append((d.get("c-ip", "?"), d["sc-status"], d.get("cs-uri-stem", "?") + ("" if q == "-" else "?" + q)))
+            continue
+        m = _ai_re.match(r"(\S+) \S+ .*?\[.*?\] \"(?:\S+ )?(\S*).*?\" (\d{3}) ", ln)
+        if m:
+            rows.append((m.group(1), m.group(3), m.group(2)))
+    if not rows:
+        return "No web requests found in that file."
+    odd = _ai_re.compile(r"\.\./|%2e%2e|/etc/passwd|<script|%3cscript|union(\s|\+|%20)+select|wp-login|phpmyadmin|/\.env|/\.git|cmd\.exe|\$\{jndi", _ai_re.I)
+    out = [f"{len(rows)} requests", "", "Answers:"]
+    count = lambda vals: sorted({v: vals.count(v) for v in set(vals)}.items(), key=lambda x: -x[1])[:8]
+    out += [f"  {n:>6}  {s}xx {({'2': 'fine', '3': 'moved', '4': 'not found or refused', '5': 'server error'}).get(s, '')}" for s, n in count([r[1][0] for r in rows])]
+    out += ["", "Busiest visitors:"] + [f"  {n:>6}  {_ai_clean(v)[:45]}" for v, n in count([r[0] for r in rows])]
+    out += ["", "Most requested:"] + [f"  {n:>6}  {_ai_clean(v)[:80]}" for v, n in count([r[2] for r in rows])]
+    probes = [r for r in rows if odd.search(r[2])]
+    if probes:
+        out += ["", f"{len(probes)} requests look like break-in probes (common on any public site):"] + [f"  {_ai_clean(r[0])[:40]} {r[1]} {_ai_clean(r[2])[:80]}" for r in probes[-8:]]
+    return "\n".join(out)
+
+
+def _syn_read_tail(path, limit=8_000_000):
+    with open(path, "rb") as f:
+        size = f.seek(0, 2)
+        f.seek(max(0, size - limit))
+        raw = f.read()
+    enc = "utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8"
+    return raw.decode(enc, "replace").splitlines(), size > limit
+
+
+def _syn_system_errors(days=7):
+    """Error counts by program, from the Windows System and Application logs or the Linux journal."""
+    c, latest, total = {}, {}, 0
+    if os.name == "nt":
+        import xml.etree.ElementTree as ET
+        read = 0
+        for log in ("System", "Application"):
+            code, text = _syn_run(["wevtutil", "qe", log, f"/q:*[System[(Level=1 or Level=2) and TimeCreated[timediff(@SystemTime) <= {days * 86400000}]]]",
+                                   "/c:2000", "/rd:true", "/f:xml"], 90)
+            if code != 0:
+                continue
+            read += 1
+            for m in _ai_re.finditer(r"<Provider Name=(['\"])(.*?)\1.*?<EventID[^>]*>(\d+)</EventID>.*?SystemTime=(['\"])(.*?)\4", text, _ai_re.S):
+                k = f"{m.group(2)} (event {m.group(3)})"
+                c[k] = c.get(k, 0) + 1
+                latest.setdefault(k, m.group(5)[:16].replace("T", " ") + " UTC")
+        if not read:
+            raise SynLogError("the Windows event logs could not be read")
+    elif shutil.which("journalctl"):
+        text = _syn_journal(["-p", "err", "-o", "json", "-n", "5000"], days, True)
+        for ln in text.splitlines():
+            try:
+                d = json.loads(ln)
+            except ValueError:
+                continue
+            k = str(d.get("SYSLOG_IDENTIFIER") or d.get("_COMM") or "?")
+            c[k] = c.get(k, 0) + 1
+            latest[k] = datetime.fromtimestamp(int(d.get("__REALTIME_TIMESTAMP", 0)) / 1e6).strftime("%Y-%m-%d %H:%M")
+    else:
+        path = next((p for p in ("/var/log/syslog", "/var/log/messages") if os.path.exists(p)), None)
+        if not path:
+            raise SynLogError("no system log was found")
+        try:
+            lines, _cut = _syn_read_tail(path)
+        except OSError:
+            raise SynLogError(f"{path} can only be read by an administrator")
+        for ln in lines:
+            m = _ai_re.match(r"(?:\S+|\w{3} [ \d]\d [\d:]{8}) \S+ ([^\s:\[]+)", ln)
+            if m and _ai_re.search(r"\b(error|failed|critical|panic)\b", ln, _ai_re.I):
+                c[m.group(1)] = c.get(m.group(1), 0) + 1
+    total = sum(c.values())
+    if not total:
+        return f"No errors recorded in the last {days} days."
+    out = [f"{total} errors in the last {days} days. Some are normal on every computer; look for ones that keep growing.", ""]
+    for k, n in sorted(c.items(), key=lambda x: -x[1])[:12]:
+        out.append(f"  {n:>5}  {_ai_clean(k)[:60]}" + (f"   last {latest[k]}" if k in latest else ""))
+    return "\n".join(out)
+
+
+def _syn_search_logs(path, words):
+    """Plain-text search through one file, or every log in a folder."""
+    files = [path] if os.path.isfile(path) else [os.path.join(r, n) for r, _d, ns in os.walk(path) for n in ns
+                                                 if n.lower().endswith((".log", ".txt", ".json", ".csv"))][:500]
+    hits, unread = [], 0
+    for f in files:
+        try:
+            lines, _cut = _syn_read_tail(f)
+        except OSError:
+            unread += 1
+            continue
+        for i, ln in enumerate(lines, 1):
+            if words.lower() in ln.lower():
+                hits.append(f"  {os.path.basename(f)}: {_ai_clean(ln.strip())[:150]}")
+    out = [f"{len(hits)} lines contain '{words}' in {len(files) - unread} file(s)."] + hits[-30:]
+    if unread:
+        out.append(f"  {unread} file(s) could not be read.")
+    return "\n".join(out)
+
+
+def _syn_screen_logs():
+    where = "Windows Security log" if os.name == "nt" else "auth.log or system journal"
+    while True:
+        _clear_screen()
+        print_header("📋 LOG ANALYSIS & SIEM", extra_info="| reads this computer's own logs")
+        print(f"\n  [1] 🔍 Recent sign-ins ({where})")
+        print("  [2] 🌐 Web server logs (Apache, Nginx" + (", IIS)" if os.name == "nt" else ")"))
+        print("  [3] 🔐 Failed sign-ins")
+        print("  [4] 🌍 Where sign-ins came from")
+        print("  [5] ⏰ Unusual sign-in times")
+        print("  [6] 📊 System errors by program")
+        print("  [7] 🔎 Search a log file or folder")
+        c = _syn_ask("\nNumber, or [0] Back:")
+        if c not in "1234567" or not c:
+            return
+        try:
+            text, found = None, []
+            if c in "1345":
+                print("Reading the last 30 days...")
+                rows = _syn_signins()
+                if c == "1":
+                    text = "\n".join(_syn_signin_line(r) for r in rows[:30]) or "No sign-ins recorded in the last 30 days."
+                elif c == "3":
+                    text, found = _syn_failed_report(rows)
+                else:
+                    text = _syn_places_report(rows) if c == "4" else _syn_hours_report(rows)
+            elif c == "2":
+                logs = _syn_web_logs()
+                for i, p in enumerate(logs[:9], 1):
+                    print(f"  [{i}] {p}")
+                p = _syn_path("Number, or path to a web server log:" if logs else "No web server logs found in the usual places. Path to one, or Enter:")
+                n = os.path.basename(p)
+                p = logs[int(n) - 1] if n.isdigit() and 1 <= int(n) <= len(logs[:9]) and not os.path.exists(p) else p
+                if p:
+                    lines, cut = _syn_read_tail(p)
+                    if cut and any(ln.startswith("#Fields:") for ln in open(p, encoding="utf-8", errors="replace").readlines(4000)):
+                        with open(p, encoding="utf-8", errors="replace") as f:
+                            lines = [ln for ln in f.readlines(4000) if ln.startswith("#Fields:")] + lines
+                    text = _syn_web_report(lines) + ("\n\nOnly the newest part of this large file was read." if cut else "")
+            elif c == "6":
+                text = _syn_system_errors()
+            else:
+                p = _syn_path("File or folder (Enter = this program's own logs):") or LOG_DIR
+                words = _syn_ask("Words to look for:")
+                if words:
+                    text = _syn_search_logs(p, words) if os.path.exists(p) else "That file or folder does not exist."
+            if not text:
+                continue
+            print("\n" + text)
+            if found:
+                print("\nWorth fixing:\n" + "\n".join(f"  {f['severity']:<8} {f['title']}" for f in found))
+                if _syn_ask("\nAdd to the Fix-it Plan? (y/N):").lower() == "y":
+                    _syn_intel_save("Sign-in log", found)
+                    print("Added.")
+            elif c == "3" and "Sign-in log" in _syn_read_json(_SYN_INTEL_FILE, {}):
+                _syn_intel_save("Sign-in log", [])
+                print("\nThe old sign-in warnings were removed from the Fix-it Plan.")
+        except SynLogError as e:
+            print(f"\n⚠️  {e}.")
+        except OSError as e:
+            print(f"\n⚠️  Could not read it: {e.strerror or e}.")
+        _syn_pause()
+
+
+def _syn_signin_brief():
+    """One line for the Security check routine. Never asks for a password."""
+    try:
+        bad = [r for r in _syn_signins(1, may_ask=False) if not r["ok"]]
+        top = _syn_count(bad, "ip", 1)
+        return f"{len(bad)} failed sign-ins recorded in the last 24 hours" + (f", most from {top[0][0]}" if top else "") + "." + ("" if bad else _SYN_AUDIT_NOTE)
+    except SynLogError as e:
+        return f"Not checked: {e}."
+
+
+# ------------------------------------------------------------------ file tools --
+_SYN_MAGIC = [(b"MZ", "Windows program or library", "exe dll sys scr com ocx cpl efi mui"), (b"\x7fELF", "Linux program or library", "so elf bin o"),
+              (b"%PDF", "PDF document", "pdf"), (b"\x89PNG\r\n\x1a\n", "PNG picture", "png"), (b"\xff\xd8\xff", "JPEG picture", "jpg jpeg"),
+              (b"GIF8", "GIF picture", "gif"), (b"PK\x03\x04", "ZIP archive, or a file built on ZIP such as docx, xlsx, apk or jar",
+               "zip docx xlsx pptx apk jar odt ods epub xpi whl docm xlsm"), (b"Rar!", "RAR archive", "rar"), (b"7z\xbc\xaf\x27\x1c", "7-Zip archive", "7z"),
+              (b"\x1f\x8b", "gzip archive", "gz tgz"), (b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", "Old Microsoft Office file or Windows installer", "doc xls ppt msi msg"),
+              (b"ID3", "MP3 audio", "mp3"), (b"OggS", "Ogg audio or video", "ogg opus oga ogv"), (b"RIFF", "WAV, AVI or WebP media", "wav avi webp"),
+              (b"SQLite format 3\x00", "SQLite database", "db sqlite sqlite3"), (b"L\x00\x00\x00\x01\x14\x02\x00", "Windows shortcut", "lnk"),
+              (b"#!", "Script", "sh py pl rb"), (b"\xca\xfe\xba\xbe", "Java class or macOS program", "class")]
+
+
+def _syn_entropy(data):
+    if not data:
+        return 0.0
+    counts = [0] * 256
+    for b in data:
+        counts[b] += 1
+    return -sum(n / len(data) * math.log2(n / len(data)) for n in counts if n)
+
+
+def _syn_hashes(path):
+    import hashlib
+    a, b = hashlib.md5(), hashlib.sha256()
+    with open(path, "rb") as f:
+        for part in iter(lambda: f.read(1 << 20), b""):
+            a.update(part)
+            b.update(part)
+    return a.hexdigest(), b.hexdigest()
+
+
+def _syn_strings(path, limit=32_000_000):
+    """Readable text inside a file, both ordinary and Windows (UTF-16) text."""
+    with open(path, "rb") as f:
+        data = f.read(limit)
+    out = [m.group().decode("ascii") for m in _ai_re.finditer(rb"[\x20-\x7e]{5,}", data)]
+    return out + [m.group().decode("utf-16-le") for m in _ai_re.finditer(rb"(?:[\x20-\x7e]\x00){5,}", data)]
+
+
+def _syn_strings_report(path):
+    s = _syn_strings(path)
+    links = _ai_re.compile(r"https?://[\w.-]+[^\s\"'<>]*|\b(?:\d{1,3}\.){3}\d{1,3}\b")
+    words = _ai_re.compile(r"powershell|cmd\.exe|CurrentVersion\\Run|schtasks|VirtualAlloc|CreateRemoteThread|WriteProcessMemory|"
+                           r"GetAsyncKeyState|vssadmin|bitcoin|\.onion\b|FromBase64String", _ai_re.I)
+    seen = list(dict.fromkeys(m.group()[:100] for x in s for m in links.finditer(x)))
+    odd = list(dict.fromkeys(x.strip()[:100] for x in s if words.search(x)))
+    out = [f"{len(s):,} pieces of readable text."]
+    if seen:
+        out += ["", f"Web and network addresses ({len(seen)}):"] + [f"  {x}" for x in seen[:15]]
+    if odd:
+        out += ["", "Worth a closer look (normal programs can contain these too):"] + [f"  {x}" for x in odd[:15]]
+    return "\n".join(out + ["", "First 50:"] + [f"  {x[:110]}" for x in s[:50]])
+
+
+def _syn_pe(path):
+    """Basic facts from a Windows program's header, or None."""
+    import struct
+    with open(path, "rb") as f:
+        head = f.read(4096)
+        if head[:2] != b"MZ" or len(head) < 64:
+            return None
+        off = struct.unpack_from("<I", head, 60)[0]
+        f.seek(off)
+        h = f.read(4096)
+        if h[:4] != b"PE\0\0" or len(h) < 200:
+            return None
+        machine, nsec, stamp, _a, _b, optsize, flags = struct.unpack_from("<HHIIIHH", h, 4)
+        magic = struct.unpack_from("<H", h, 24)[0]
+        entry = struct.unpack_from("<I", h, 40)[0]
+        dirs = 24 + (112 if magic == 0x20B else 96)
+        signed = struct.unpack_from("<II", h, dirs + 32)[1] > 0 if len(h) >= dirs + 40 else False
+        secs = []
+        for i in range(min(nsec, 40)):
+            p = 24 + optsize + 40 * i
+            if p + 40 > len(h):
+                break
+            name = h[p:p + 8].rstrip(b"\0").decode("latin-1")
+            vsize, va, rsize, raw = struct.unpack_from("<IIII", h, p + 8)
+            f.seek(raw)
+            secs.append({"name": name, "va": va, "vsize": vsize, "raw": raw, "rsize": rsize, "entropy": _syn_entropy(f.read(min(rsize, 2_000_000)))})
+    return {"machine": {0x14C: "32-bit Intel", 0x8664: "64-bit Intel/AMD", 0xAA64: "64-bit ARM", 0x1C4: "32-bit ARM"}.get(machine, hex(machine)),
+            "mach": machine, "dll": bool(flags & 0x2000), "stamp": stamp, "signed": signed, "entry": entry, "sections": secs}
+
+
+def _syn_signature(path):
+    """Windows only: is the maker's signature valid? The path travels in an environment variable, not in the command."""
+    if os.name != "nt":
+        return None
+    script = ("$s = Get-AuthenticodeSignature -LiteralPath $env:PYOS_FILE; $s.Status.ToString(); "
+              "if ($s.SignerCertificate) { $s.SignerCertificate.Subject }")
+    code, text = _syn_run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], 40, dict(os.environ, PYOS_FILE=path))
+    lines = [x.strip() for x in text.splitlines() if x.strip()]
+    if code != 0 or not lines or not _ai_re.fullmatch(r"[A-Za-z]+", lines[0]):
+        return None
+    who = _ai_re.search(r"CN=(\"[^\"]+\"|[^,]+)", lines[1]) if len(lines) > 1 else None
+    return lines[0], who.group(1).strip('"') if who else ""
+
+
+def _syn_file_type(path):
+    with open(path, "rb") as f:
+        head = f.read(65536)
+    size, ext = os.path.getsize(path), os.path.splitext(path)[1].lower().lstrip(".")
+    kind, exts = next(((k, e) for sig, k, e in _SYN_MAGIC if head.startswith(sig)), (None, ""))
+    if kind is None:
+        if head[4:8] == b"ftyp":
+            kind = "MP4 or similar video"
+        elif not head:
+            kind = "Empty file"
+        else:
+            try:
+                head[:60000].decode("utf-8")
+                kind = "Plain text" if b"\0" not in head else "Data"
+            except UnicodeDecodeError as e:
+                kind = "Plain text" if e.start > len(head[:60000]) - 4 and b"\0" not in head else "Data of an unknown kind"
+    out = [f"Kind:     {kind}", f"Size:     {size:,} bytes", f"Changed:  {datetime.fromtimestamp(os.path.getmtime(path)):%d %b %Y %H:%M}"]
+    danger = kind.startswith(("Windows program", "Linux program")) and ext and ext not in exts.split()
+    if danger:
+        out.append(f"⚠️ The name says .{ext}, but this is a program. That is a common trick. Do not open it.")
+    elif exts and ext and ext not in exts.split() and kind != "Script":
+        out.append(f"Note: the name ends in .{ext}, which does not match the contents.")
+    pe = _syn_pe(path)
+    if pe:
+        out.append(f"Built for: {pe['machine']}, {'library' if pe['dll'] else 'program'}")
+        packed = [s["name"] or "(no name)" for s in pe["sections"] if s["entropy"] > 7.2 and s["rsize"] > 4096 and s["name"] != ".rsrc"]
+        if packed:
+            out.append(f"Packed or encrypted parts: {', '.join(packed)} (installers do this, and so does malware)")
+        sig = _syn_signature(path)
+        if sig:
+            word = {"Valid": "valid", "NotSigned": "none", "HashMismatch": "BROKEN: the file was changed after signing"}.get(sig[0], f"not trusted ({sig[0]})")
+            out.append(f"Signature: {word}" + (f", from {_ai_clean(sig[1])}" if sig[1] else ""))
+        else:
+            out.append("Signature: " + ("present, not checked" if pe["signed"] else "none"))
+    return "\n".join(out), danger
+
+
+def _syn_hexdump(data, start=0):
+    return "\n".join(f"{start + i:08x}  {' '.join(f'{b:02x}' for b in data[i:i + 8]):<23}  {' '.join(f'{b:02x}' for b in data[i + 8:i + 16]):<23}  "
+                     f"|{''.join(chr(b) if 32 <= b < 127 else '.' for b in data[i:i + 16])}|" for i in range(0, len(data), 16))
+
+
+def _syn_entry_code(path):
+    """(machine bits/arch, address, bytes) at a program's starting point, for Windows and Linux programs."""
+    import struct
+    pe = _syn_pe(path)
+    with open(path, "rb") as f:
+        if pe:
+            for s in pe["sections"]:
+                if s["va"] <= pe["entry"] < s["va"] + max(s["vsize"], s["rsize"]):
+                    f.seek(s["raw"] + pe["entry"] - s["va"])
+                    return {0x14C: "x86", 0x8664: "x64", 0xAA64: "arm64"}.get(pe["mach"]), pe["entry"], f.read(400)
+            return None
+        h = f.read(64)
+        if h[:4] != b"\x7fELF" or h[5] != 1:
+            return None
+        big = h[4] == 2
+        arch = {3: "x86", 62: "x64", 183: "arm64"}.get(struct.unpack_from("<H", h, 18)[0])
+        entry, phoff = struct.unpack_from("<QQ" if big else "<II", h, 24)
+        size, num = struct.unpack_from("<HH", h, 54 if big else 42)
+        for i in range(min(num, 64)):
+            f.seek(phoff + size * i)
+            p = f.read(size)
+            if big:
+                typ, _fl, off, va, _pa, fs = struct.unpack_from("<IIQQQQ", p)
+            else:
+                typ, off, va, _pa, fs = struct.unpack_from("<IIIII", p)
+            if typ == 1 and va <= entry < va + fs:
+                f.seek(off + entry - va)
+                return arch, entry, f.read(400)
+    return None
+
+
+def _syn_disassemble(path):
+    spot = _syn_entry_code(path)
+    if not spot or not spot[0]:
+        return "This is not a Windows or Linux program this tool can read."
+    try:
+        import capstone
+    except ImportError:
+        if shutil.which("objdump"):
+            _code, text = _syn_run(["objdump", "-d", "--", path], 120)
+            return "\n".join(text.splitlines()[:50])
+        return "The disassembler (capstone) is not installed here. The first bytes at the starting point are:\n" + _syn_hexdump(spot[2][:128], spot[1])
+    arch, mode = {"x86": (capstone.CS_ARCH_X86, capstone.CS_MODE_32), "x64": (capstone.CS_ARCH_X86, capstone.CS_MODE_64),
+                  "arm64": (capstone.CS_ARCH_ARM64, capstone.CS_MODE_ARM)}[spot[0]]
+    rows = [f"  {i.address:08x}  {i.mnemonic:<8} {i.op_str}" for i in capstone.Cs(arch, mode).disasm(spot[2], spot[1])][:50]
+    return f"First instructions from the starting point ({spot[0]}):\n" + "\n".join(rows)
+
+
+def _syn_defender():
+    """Microsoft Defender's command-line scanner, newest version first."""
+    import glob
+    data, prog = os.environ.get("ProgramData", "C:\\ProgramData"), os.environ.get("ProgramFiles", "C:\\Program Files")
+    num = lambda p: [int(x) for x in _ai_re.findall(r"\d+", os.path.basename(os.path.dirname(p)))]
+    found = sorted(glob.glob(os.path.join(data, "Microsoft", "Windows Defender", "Platform", "*", "MpCmdRun.exe")), key=num, reverse=True)
+    old = os.path.join(prog, "Windows Defender", "MpCmdRun.exe")
+    return (found + ([old] if os.path.exists(old) else []) + [None])[0]
+
+
+def _syn_virus_scan(path):
+    """Looks only: nothing is deleted or moved. Returns (text, infected)."""
+    tool = _syn_defender() if os.name == "nt" else None
+    if tool:
+        code, text = _syn_run([tool, "-Scan", "-ScanType", "3", "-File", path, "-DisableRemediation"], 1800)
+        if code == 0:
+            return "Microsoft Defender: no threats found.", False
+        if code == 2 and _ai_re.search(r"Threat\s+:|found [1-9]\d* threat", text, _ai_re.I):
+            names = list(dict.fromkeys(x.strip() for x in _ai_re.findall(r"Threat\s+:\s*(.+)", text)))
+            return "Microsoft Defender: THREAT FOUND" + (f": {', '.join(_ai_clean(n)[:80] for n in names[:5])}" if names else "") + \
+                "\nNothing was removed. Do not open it. Open Windows Security to remove it.", True
+        return f"Microsoft Defender did not finish the scan ({_ai_clean(text.strip())[-160:] or 'no reason given'}). Another antivirus may be in charge.", False
+    if shutil.which("clamscan"):
+        code, text = _syn_run(["clamscan", "-r", "-i", "--", path], 3600)
+        if code == 1:
+            return "ClamAV: THREAT FOUND\n" + "\n".join(_ai_clean(x) for x in text.splitlines() if x.endswith("FOUND"))[:1500], True
+        return ("ClamAV: no threats found." if code == 0 else f"ClamAV did not finish: {_ai_clean(text.strip())[-200:]}"), False
+    return ("Microsoft Defender was not found on this computer. Use your own antivirus program." if os.name == "nt"
+            else "ClamAV is not installed. Install it with your package manager, for example: sudo apt install clamav"), False
+
+
+def _syn_screen_malware():
+    while True:
+        _clear_screen()
+        print_header("🦠 MALWARE ANALYSIS TOOLS", extra_info="| reads files, never runs them")
+        print("\n  [1] 🔍 File Hash Calculator (MD5/SHA256)")
+        print("  [2] 📝 String Analysis (readable text, web addresses)")
+        print("  [3] 🔬 File Type Analysis" + (" and signature" if os.name == "nt" else ""))
+        print("  [4] 🧬 Hexdump Analysis")
+        print("  [5] 📊 Check File with VirusTotal (by fingerprint)")
+        print("  [6] 🔓 Disassemble Binary")
+        print("  [7] 🔍 Scan with " + ("Microsoft Defender" if os.name == "nt" else "ClamAV"))
+        print("  [8] 🧪 Full check of one file (1, 3, 7 and web addresses)")
+        c = _syn_ask("\nNumber, or [0] Back:")
+        if c not in "12345678" or not c:
+            return
+        path = _syn_path("📂 File path (you can drag the file here):" if c != "7" else "📂 File or folder to scan:")
+        if not path:
+            continue
+        try:
+            if not os.path.exists(path):
+                print("❌ File not found")
+            elif os.path.isdir(path) and c != "7":
+                print("That is a folder. Choose a file.")
+            elif c == "1":
+                a, b = _syn_hashes(path)
+                print(f"\nMD5:    {a}\nSHA256: {b}")
+            elif c == "2":
+                print("\n" + _syn_strings_report(path))
+            elif c == "3":
+                print("\n" + _syn_file_type(path)[0])
+                if shutil.which("exiftool"):
+                    print("\nMetadata:\n" + _ai_re.sub(r"[^\S\n]+", " ", _syn_run(["exiftool", "--", path])[1])[:3000])
+            elif c == "4":
+                with open(path, "rb") as f:
+                    print("\nFirst 256 bytes:\n" + _syn_hexdump(f.read(256)))
+            elif c == "5":
+                sha = _syn_hashes(path)[1]
+                print(f"\nFile SHA256: {sha}\nCheck on VirusTotal: https://www.virustotal.com/gui/file/{sha}")
+                _syn_vt_file_offer(sha)
+            elif c == "6":
+                print("\n" + _syn_disassemble(path))
+            elif c == "7":
+                print("\nScanning. Large folders take a while (Ctrl+C stops)...")
+                print(_syn_virus_scan(path)[0])
+            else:
+                text, danger = _syn_file_type(path)
+                a, b = _syn_hashes(path)
+                print(f"\n{text}\nMD5:      {a}\nSHA256:   {b}\n\nScanning...")
+                scan, bad = _syn_virus_scan(path)
+                print(scan)
+                links = list(dict.fromkeys(m.group()[:100] for x in _syn_strings(path) for m in _ai_re.finditer(r"https?://[\w.-]+[^\s\"'<>]*", x)))
+                print(f"\nWeb addresses inside: {len(links)}" + "".join(f"\n  {x}" for x in links[:8]))
+                if bad or danger:
+                    if _syn_ask("\nAdd this file to the Fix-it Plan? (y/N):").lower() == "y":
+                        _syn_intel_save(os.path.basename(path)[:60], [{"severity": "CRITICAL" if bad else "HIGH", "title": f"Suspicious file: {path[:90]}",
+                                                                       "fix": "Do not open it. Remove it with your antivirus program."}])
+                        print("Added.")
+                else:
+                    print("\nNothing alarming found. That is a good sign, not a guarantee.")
+        except KeyboardInterrupt:
+            print("\nStopped.")
+        except OSError as e:
+            print(f"\n⚠️  Could not read it: {e.strerror or e}.")
+        _syn_pause()
+
+
+# ------------------------------------------------------- real monitor figures --
+class SynergyCalls:
+    """Every web request this program makes: which service, how long, whether it worked. No addresses, keys or content."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.recent = deque(maxlen=500)         # (time, host, ms, worked, reason)
+        self.days = _syn_read_json(_SYN_CALLS_FILE, {})
+        self._saved = time.time()
+
+    def add(self, host, ms, ok, why=""):
+        with self.lock:
+            now = time.time()
+            self.recent.append((now, host, ms, ok, why))
+            cell = self.days.setdefault(f"{datetime.now():%Y-%m-%d}", {}).setdefault(host, [0, 0, 0.0])
+            cell[0] += 1
+            cell[1] += 0 if ok else 1
+            cell[2] = round(cell[2] + ms, 1)
+            for old in sorted(self.days)[:-14]:
+                del self.days[old]
+            due = now - self._saved > 30
+        if due:
+            self.save()
+
+    def save(self):
+        with self.lock:
+            self._saved = time.time()
+            data = json.loads(json.dumps(self.days))
+        _syn_write_json(_SYN_CALLS_FILE, data, private=True)
+
+    def totals(self):
+        """{host: [calls, errors, total ms]} for the last 14 days."""
+        out = {}
+        with self.lock:
+            for hosts in self.days.values():
+                for h, (n, e, ms) in hosts.items():
+                    t = out.setdefault(h, [0, 0, 0.0])
+                    t[0] += n
+                    t[1] += e
+                    t[2] += ms
+        return out
+
+
+SYNERGY_CALLS = SynergyCalls()
+
+
+def _syn_watch_requests():
+    try:
+        import requests
+    except ImportError:
+        return
+    if getattr(requests.Session.request, "_syn", False):
+        return
+    real = requests.Session.request
+
+    def request(self, method, url, *a, **k):
+        t0, ok, why = time.time(), False, ""
+        try:
+            r = real(self, method, url, *a, **k)
+            ok = r.status_code < 400
+            why = "" if ok else f"error {r.status_code}"
+            return r
+        except Exception as e:
+            why = type(e).__name__
+            raise
+        finally:
+            try:
+                SYNERGY_CALLS.add((urlparse(str(url)).hostname or "?")[:60], (time.time() - t0) * 1000, ok, why)
+            except Exception:
+                pass
+    request._syn = True
+    requests.Session.request = request
+
+
+def _syn_features_used(n=5):
+    rows = sorted(SYNERGY.features.items(), key=lambda x: -x[1].get("runs", 0))
+    return [(op.replace("_", " "), r.get("runs", 0), r.get("errors", 0)) for op, r in rows if r.get("runs")][:n]
+
+
+def _syn_calls_text():
+    tot = SYNERGY_CALLS.totals()
+    n, bad = sum(t[0] for t in tot.values()), sum(t[1] for t in tot.values())
+    out = ["📡 SERVICE CALLS", "━" * 30, ""]
+    ms = sorted(r[2] for r in list(SYNERGY_CALLS.recent) if r[3])
+    out.append("Response times since start:")
+    if ms:
+        out += [f"  Average: {sum(ms) / len(ms):.0f}ms", f"  Min: {ms[0]:.0f}ms", f"  Max: {ms[-1]:.0f}ms", f"  P95: {ms[min(len(ms) - 1, int(len(ms) * 0.95))]:.0f}ms"]
+    else:
+        out.append("  No answered calls yet")
+    out += ["", "Requests, last 14 days:", f"  Total: {n:,}"]
+    if n:
+        out += [f"  Success: {n - bad:,} ({100 * (n - bad) / n:.1f}%)", f"  Errors: {bad:,} ({100 * bad / n:.1f}%)", "", "Busiest services:"]
+        for h, (c, e, t) in sorted(tot.items(), key=lambda x: -x[1][0])[:5]:
+            out.append(f"  {h[:30]}: {c} calls, {t / c:.0f}ms" + (f", {e} errors" if e else ""))
+    last = next((r for r in reversed(SYNERGY_CALLS.recent) if not r[3]), None)
+    if last:
+        out += ["", f"Last error: {last[1][:30]} {last[4]} at {datetime.fromtimestamp(last[0]):%H:%M}"]
+    used = _syn_features_used()
+    if used:
+        out += ["", "Most-used features:"] + [f"  {name[:28]}: {r} times" + (f", {e} errors" if e else "") for name, r, e in used]
+    recent = list(SYNERGY_CALLS.recent)[-20:]
+    good = sum(r[3] for r in recent)
+    out += ["", "Status: " + ("⚪ No calls yet" if not recent else "🟢 Healthy" if good >= 0.95 * len(recent) else "🟡 Some calls fail" if good >= 0.5 * len(recent) else "🔴 Most calls fail")]
+    return "\n".join(out)
+
+
+def _syn_os_services():
+    """Services the system says have a problem. Checked in the background every five minutes."""
+    if os.name == "nt":
+        rows = [s.as_dict(["display_name", "start_type", "status"]) for s in psutil.win_service_iter()] if psutil and hasattr(psutil, "win_service_iter") else []
+        stopped = [r["display_name"] for r in rows if r.get("start_type") == "automatic" and r.get("status") == "stopped"]
+        running = sum(r.get("status") == "running" for r in rows)
+        return (running, stopped, "set to automatic but stopped (many of these start only when needed)") if rows else None
+    code, text = _syn_run(["systemctl", "list-units", "--type=service", "--all", "--plain", "--no-legend", "--no-pager"], 15)
+    if code != 0:
+        return None
+    rows = [ln.split(None, 4) for ln in text.splitlines()]
+    rows = [r for r in rows if len(r) >= 4]
+    return sum(r[3] == "running" for r in rows), [r[0].replace(".service", "") for r in rows if r[2] == "failed"], "failed"
+
+
+_syn_bg_values, _syn_bg_busy = {}, set()
+_syn_io_last = {}
+
+
+def _syn_background(key, ttl, fn):
+    """The latest value of a slow check, without ever holding up the screen. None until the first result."""
+    have = _syn_bg_values.get(key)
+    if (have is None or time.time() - have[0] > ttl) and key not in _syn_bg_busy:
+        _syn_bg_busy.add(key)
+
+        def work():
+            try:
+                val = fn()
+            except Exception:
+                val = None
+            _syn_bg_values[key] = (time.time(), val)
+            _syn_bg_busy.discard(key)
+        threading.Thread(target=work, daemon=True).start()
+    return have[1] if have else None
+
+
+_syn_self = None
+
+
+def _syn_span(seconds):
+    d, h, m = int(seconds // 86400), int(seconds % 86400 // 3600), int(seconds % 3600 // 60)
+    return f"{d}d {h}h" if d else f"{h}h {m}m" if h else f"{m}m"
+
+
+def _syn_ffmpeg():
+    """The installed ffmpeg, or the one that ships with this program."""
+    if "path" not in _syn_io_last:
+        found = shutil.which("ffmpeg")
+        if not found:
+            try:
+                import imageio_ffmpeg
+                found = imageio_ffmpeg.get_ffmpeg_exe()
+            except Exception:
+                found = None
+        _syn_io_last["path"] = found
+    return _syn_io_last["path"]
+
+
+def _syn_services_text():
+    global _syn_self
+    rows = []
+    try:
+        if _syn_self is None:
+            _syn_self = psutil.Process()
+            _syn_self.cpu_percent()
+        rows.append(("PROGRAM", "🟢", "RUNNING", f"{_syn_self.cpu_percent():.0f}% CPU, {_syn_self.memory_info().rss / 1048576:.0f}MB, up {_syn_span(time.time() - _SYN_START)}"))
+    except Exception:
+        rows.append(("PROGRAM", "🟢", "RUNNING", f"up {_syn_span(time.time() - _SYN_START)}"))
+    age = time.time() - (SYNERGY.ctx or {}).get("t", 0)
+    rows.append(("MONITOR", "🟢" if age < 120 else "🟡", "RUNNING" if age < 120 else "WAITING", f"last reading {age:.0f}s ago" if age < 86400 else "no reading yet"))
+    on = (SYNERGY.ctx or {}).get("online")
+    rows.append(("INTERNET", "🔴" if on is False else "🟢" if on else "🟡", "OFFLINE" if on is False else "ONLINE" if on else "UNKNOWN", ""))
+    cfg = _ai_config()
+    who = cfg["provider"]
+    rows.append(("AI", "🟢", "READY", f"{_AI_PROVIDERS[who]}: {cfg['models'].get(who) or 'no model chosen'}" if who else "built-in, offline"))
+    q = len(_ai_cns_load_state().get("queue", []))
+    rows.append(("TASK QUEUE", "🟡" if q else "🟢", "WAITING" if q else "EMPTY", f"{q} to run (AI, then /queue)" if q else ""))
+    soon = _syn_occurrences(datetime.now(), datetime.now() + timedelta(days=7))
+    rows.append(("SCHEDULE", "🟢", "ACTIVE" if soon else "EMPTY", f"{len(soon)} events in 7 days" if soon else ""))
+    ff = _syn_ffmpeg()
+    rows.append(("MEDIA", "🟢" if ff else "🔴", "READY" if ff else "MISSING", "ffmpeg found" if ff else "ffmpeg not found"))
+    out = ["⚙️ SERVICES", "━" * 50, ""] + [f"{a:<11} {b} {c:<8} {d}" for a, b, c, d in rows]
+    osv = _syn_background("os_services", 300, _syn_os_services)
+    out.append("")
+    if osv:
+        run, bad, word = osv
+        out.append(f"{'Windows' if os.name == 'nt' else 'System'} services: {run} running, {len(bad)} {word}")
+        out += [f"  {x[:46]}" for x in bad[:5]]
+    else:
+        out.append("System services: " + ("checking..." if "os_services" not in _syn_bg_values else NA))
+    return "\n".join(out + ["", f"Last Updated: {datetime.now():%H:%M:%S}"])
+
+
+def _syn_ai_text():
+    cfg, hosts = _ai_config(), {"claude": "api.anthropic.com", "openai": "api.openai.com", "gemini": "generativelanguage.googleapis.com", "deepseek": "api.deepseek.com"}
+    hosts["ollama"] = urlparse(cfg["ollama_url"]).hostname or "localhost"
+    who = cfg["provider"]
+    today = SYNERGY_CALLS.days.get(f"{datetime.now():%Y-%m-%d}", {})
+    calls = [today[h] for h in set(hosts.values()) if h in today]
+    n, e, ms = (sum(c[i] for c in calls) for i in range(3))
+    asked = SYNERGY.features.get("AI_Console", {}).get("runs", 0)
+    return "\n".join(["🧠 AI COMMAND & CONTROL CENTER", "━" * 30, "", "Ready now:", f"  ✅ Offline assistant, {len(_AI_CALCS)} calculators",
+                      f"  ✅ {len(_syn_routines())} routines, {len(_ai_features('', limit=10_000))} features it can open",
+                      f"  {'✅' if who else '➖'} Model: " + (f"{_AI_PROVIDERS[who]}, {cfg['models'].get(who) or 'none chosen'}" if who else "none (optional)"),
+                      "", "Open AI on the main menu, then:", "  /calc  /plot  /trends  /routines", "  /events  /intel  /queue  /model", "",
+                      f"AI Console opened: {asked} times", f"Model requests today: {n}" + (f", {e} errors" if e else ""),
+                      "Average answer: " + (f"{ms / n:.0f}ms" if n else NA)])
+
+
+def _syn_quick_bench():
+    """A short, real test: about a fifth of a second of processor work and one 16 MB temporary file."""
+    import hashlib
+    import tempfile
+    block, n, t0 = b"x" * 1048576, 0, time.time()
+    while time.time() - t0 < 0.2:
+        hashlib.sha256(block).digest()
+        n += 1
+    cpu = n / (time.time() - t0)
+    fd, path = tempfile.mkstemp()
+    try:
+        t0 = time.time()
+        with os.fdopen(fd, "wb") as f:
+            for _ in range(16):
+                f.write(os.urandom(1048576))
+            f.flush()
+            os.fsync(f.fileno())
+        disk = 16 / max(0.001, time.time() - t0)
+    finally:
+        os.remove(path)
+    return cpu, disk
+
+
+def _syn_rates():
+    """(disk MB/s, network KB/s) since the last call, or None the first time."""
+    d, w = psutil.disk_io_counters(), psutil.net_io_counters()
+    now = (time.time(), (d.read_bytes + d.write_bytes) if d else None, (w.bytes_sent + w.bytes_recv) if w else None)
+    old = _syn_io_last.get("v")
+    if old and now[0] - old[0] < 0.5:
+        return _syn_io_last.get("r", (None, None))
+    _syn_io_last["v"] = now
+    if not old:
+        return None, None
+    dt = now[0] - old[0]
+    r = tuple(None if a is None or b is None else max(0.0, (a - b) / dt / u) for a, b, u in ((now[1], old[1], 1048576), (now[2], old[2], 1024)))
+    _syn_io_last["r"] = r
+    return r
+
+
+def _syn_perf_text():
+    if not psutil:
+        return "⚡ PERFORMANCE STATISTICS\n\npsutil is not installed."
+    disk, net = _syn_rates()
+    bench = _syn_background("bench", 1800, _syn_quick_bench)
+    boot = psutil.boot_time()
+    try:
+        load = "  ".join(f"{m}m {v:.2f}" for m, v in zip((1, 5, 15), psutil.getloadavg()))
+    except Exception:
+        load = NA
+    return "\n".join(["⚡ PERFORMANCE STATISTICS", "━" * 30, "", "System Performance:", f"  CPU Load: {psutil.cpu_percent():.1f}%",
+                      f"  Memory: {psutil.virtual_memory().percent:.1f}%", f"  Disk I/O: {NA if disk is None else f'{disk:.1f} MB/s'}",
+                      f"  Network: {NA if net is None else f'{net:.1f} KB/s'}", "", "Quick test (every 30 min):",
+                      "  " + (f"CPU: {bench[0]:.0f} MB/s of SHA-256" if bench else "running..."), "  " + (f"Disk write: {bench[1]:.0f} MB/s" if bench else ""),
+                      "", "Uptime:", f"  Computer: {_syn_span(time.time() - boot)}", f"  Started: {datetime.fromtimestamp(boot):%d %b %H:%M}",
+                      f"  Program: {_syn_span(time.time() - _SYN_START)}", f"  Avg Load: {load}"])
+
+
+def _syn_screen_monitor():
+    pages = [("Service calls", _syn_calls_text), ("Services", _syn_services_text), ("Performance", _syn_perf_text), ("AI", _syn_ai_text)]
+    i = 0
+    SYNERGY.start()
+    while True:
+        _clear_screen()
+        print_header("📡 SERVICE MONITOR", extra_info="| this program's real figures")
+        print("\n" + pages[i][1]())
+        c = _syn_ask("\n" + "  ".join(f"[{n}] {t}" for n, (t, _f) in enumerate(pages, 1)) + "  [Enter] Refresh  [0] Back:")
+        if c == "0":
+            return
+        if c in ("1", "2", "3", "4"):
+            i = int(c) - 1
+
+
+_SYN_STEPS["signins"] = ("Failed sign-ins", _syn_signin_brief)
+_SYN_BUILTIN_ROUTINES["Security check"].insert(0, "signins")
+_AI_COMMANDS.update({"/monitor": _syn_screen_monitor, "/logs": _syn_screen_logs})
+_SYN_EXTRA_FEATURES.update({
+    "Log_Analysis": ("general", _syn_screen_logs, "Log Analysis and Failed Sign-ins", None),
+    "File_Check": ("general", _syn_screen_malware, "File and Malware Check", None),
+    "Service_Monitor": ("general", _syn_screen_monitor, "Service Monitor", None)})
+
+
+def _synergy_install_part6():
+    import atexit
+    _syn_watch_requests()
+    atexit.register(lambda: SYNERGY_CALLS.recent and SYNERGY_CALLS.save())
+    SYNERGY._launch_cache = None
+
+
+_synergy_install_part6()
+
+
+def _synergy_install_part7():
+    """v27.1 install subsystem marker."""
+    return True
+
+
+# ============================================================================
+#  v27.1 SHARED INSTALLER  —  one correct install path for every menu
+#  Argument lists (never shell strings), real package managers, per-item
+#  progress, the real error, verify-after, and no password prompt.
+# ============================================================================
+import shlex as _si_shlex
+
+
+def _syn_is_windows():
+    try:
+        return os.name == "nt" or platform.system() == "Windows"
+    except Exception:
+        return os.name == "nt"
+
+
+# PythonOS's own extracted modules — never real PyPI packages, never "missing".
+_SYN_OWN_MODULES = {
+    "api_server", "integration_layer", "media_engine", "media_manager",
+    "media_player", "module_discovery", "module_index_generator",
+    "module_index", "system_utilities", "theme_manager", "file_explorer",
+    "dependency_visualizer", "plugin_system", "logger_system", "predict",
+    "social_analyzer", "pythonOS_data", "pythonos_data",
+}
+
+# Attack / radio / vehicle-control libraries PythonOS never auto-installs.
+# (The WiFi, PWN, tactical, radio and drone screens stay exactly as they are.)
+_SYN_SKIP_INSTALL = {
+    "scapy", "pwntools", "pwn", "ropgadget", "dronekit", "mavproxy",
+    "pymavlink", "trufflehog",
+}
+
+
+def _syn_bundled_imports():
+    """Import names already shipped inside PythonOS (exe runtime / venv)."""
+    return {
+        "psutil", "requests", "bs4", "PIL", "numpy", "textual", "rich",
+        "pygments", "pygame", "tinytag", "plotext", "sympy", "cryptography",
+        "GPUtil", "certifi", "charset_normalizer", "idna", "urllib3",
+        "soupsieve", "colorama", "setuptools", "platformdirs", "mpmath",
+        "mdurl", "pycparser", "cffi", "windows_curses", "imageio_ffmpeg",
+        "yt_dlp", "capstone",
+        # bundled in 27.1
+        "pypdf", "openpyxl", "xlrd", "docx2txt", "serial", "pynmea2",
+        "flask", "qrcode", "whois", "dns", "feedparser", "folium", "geopy",
+        "skyfield", "reportlab", "pyfiglet", "markdown", "git", "docx",
+        "lxml", "ebooklib", "dateutil", "tqdm", "yaml", "click", "jinja2",
+        "werkzeug",
+    }
+
+
+def _syn_split(cmd):
+    """Split a command line into argv, keeping quoted paths (spaces) intact."""
+    if isinstance(cmd, (list, tuple)):
+        return list(cmd)
+    try:
+        return _si_shlex.split(cmd, posix=not _syn_is_windows())
+    except ValueError:
+        return cmd.split()
+
+
+# Managers / launchers PythonOS knows how to drive.
+_SYN_MANAGERS = [
+    "apt-get", "apt", "dnf", "yum", "zypper", "pacman", "apk", "brew",
+    "port", "pkg", "snap", "flatpak", "winget", "choco", "scoop", "npm",
+    "pnpm", "yarn", "cargo", "go", "gem", "pipx", "wsl", "py",
+]
+_SYN_WIN_BUILTINS = {"start", "cmd", "powershell", "winget", "wsl", "py", "pip", "pip3"}
+_SYN_SHELL_OK = {"bash", "sh", "curl", "git", "echo", "wget", "make", "cmake"}
+
+
+def _syn_manager_available(exe):
+    """True when PythonOS can actually run this leading executable here."""
+    if not exe:
+        return False
+    e = exe.lower()
+    if _syn_is_windows() and e in _SYN_WIN_BUILTINS:
+        if e in ("start", "cmd", "powershell"):
+            return True
+        # winget / wsl / py ship with current Windows even when not on PATH
+        return bool(shutil.which(e)) or e in ("winget", "wsl", "py")
+    return bool(shutil.which(exe))
+
+
+def _syn_redact_cmd(cmd):
+    """Strip any piped-password pattern from a command before it is logged."""
+    try:
+        import re as _re
+        if not isinstance(cmd, str):
+            return cmd
+        # echo 'secret' | sudo -S ...   ->   sudo -S ...
+        cmd = _re.sub(r"echo\s+(['\"]).*?\1\s*\|\s*sudo\s+-S", "sudo -S", cmd)
+        cmd = _re.sub(r"echo\s+\S+\s*\|\s*sudo\s+-S", "sudo -S", cmd)
+        return cmd
+    except Exception:
+        return cmd
+
+
+def _syn_scrub_install_log():
+    """One-time cleanup: remove any password ever written by older versions."""
+    try:
+        p = os.path.join(os.path.expanduser("~/.pythonOS/install_logs"),
+                         "install_history.json")
+        if not os.path.exists(p):
+            return
+        import json as _j
+        raw = open(p, "r", encoding="utf-8", errors="replace").read().splitlines()
+        out = []
+        changed = False
+        for ln in raw:
+            if not ln.strip():
+                continue
+            try:
+                e = _j.loads(ln)
+            except Exception:
+                if "sudo -S" in ln and "echo" in ln:
+                    changed = True
+                    continue
+                out.append(ln)
+                continue
+            cmd = e.get("command", "")
+            if isinstance(cmd, str) and "sudo -S" in cmd and "echo" in cmd:
+                e["command"] = _syn_redact_cmd(cmd)
+                changed = True
+            out.append(_j.dumps(e))
+        if changed:
+            with open(p, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(out) + "\n")
+            try:
+                os.chmod(p, 0o600)
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
+def _syn_tail(result, n=12):
+    """Human-readable real error: last n lines of stderr+stdout."""
+    txt = ((getattr(result, "stderr", "") or "") + "\n" +
+           (getattr(result, "stdout", "") or "")).strip()
+    if not txt:
+        return ""
+    return "\n".join(txt.splitlines()[-n:])
+
+
+def _syn_import_ok(mod):
+    try:
+        import importlib
+        return importlib.util.find_spec(mod) is not None
+    except Exception:
+        return False
+
+
+def _syn_verify_installed(exe, pkgs):
+    """Best-effort check that something real landed after an install command."""
+    try:
+        if exe in ("pip", "pip3") or "pip" in exe:
+            import importlib
+            importlib.invalidate_caches()
+            ok = []
+            for p in pkgs:
+                base = p.split("==")[0].split(">=")[0].split("[")[0].strip()
+                imp = {
+                    "beautifulsoup4": "bs4", "pillow": "PIL", "pyyaml": "yaml",
+                    "python-docx": "docx", "pyserial": "serial",
+                    "python-whois": "whois", "dnspython": "dns",
+                    "gitpython": "git", "scikit-learn": "sklearn",
+                    "python-dateutil": "dateutil", "pymupdf": "fitz",
+                }.get(base.lower(), base.replace("-", "_"))
+                ok.append(_syn_import_ok(imp))
+            return all(ok) if ok else True
+        # CLI tool: check it is now on PATH
+        return bool(shutil.which(exe))
+    except Exception:
+        return True
+
+
+def _syn_run_argv(argv, timeout=1800):
+    """Run an argument list without a shell; return the capture result."""
+    return _run_cmd_capture(argv, shell=False, timeout=timeout)
+
+
+def _syn_pip_install_many(packages, local=False, show=True):
+    """Install pip packages one at a time, visible progress, real errors.
+
+    Returns (installed, failed, skipped) lists. Skips bundled packages that
+    are already importable so a shipped copy is never clobbered.
+    """
+    installed, failed, skipped = [], [], []
+    bundled = _syn_bundled_imports()
+    pkgs = [p for p in packages if p]
+    total = len(pkgs)
+    for i, pkg in enumerate(pkgs, 1):
+        base = pkg.split("==")[0].split(">=")[0].split("[")[0].strip()
+        if base.lower() in {s.lower() for s in _SYN_SKIP_INSTALL}:
+            if show:
+                print(f"  [{i}/{total}] {pkg}: skipped (not auto-installed by PythonOS)")
+            skipped.append(pkg)
+            continue
+        imp = {
+            "beautifulsoup4": "bs4", "pillow": "PIL", "pyyaml": "yaml",
+            "python-docx": "docx", "pyserial": "serial", "gputil": "GPUtil",
+            "python-whois": "whois", "dnspython": "dns", "gitpython": "git",
+            "python-dateutil": "dateutil",
+        }.get(base.lower(), base.replace("-", "_"))
+        if imp in bundled and _syn_import_ok(imp):
+            if show:
+                print(f"  [{i}/{total}] {pkg}: already included \u2713")
+            skipped.append(pkg)
+            continue
+        if show:
+            print(f"  [{i}/{total}] Installing {pkg} ...")
+        try:
+            ok = safe_install_package(pkg, auto_venv=True, prompt_user=False,
+                                      local=local)
+        except Exception as exc:
+            ok = False
+            if show:
+                print(f"       error: {exc}")
+        if ok:
+            installed.append(pkg)
+            if show:
+                print(f"       \u2713 {pkg} installed")
+        else:
+            failed.append(pkg)
+            if show:
+                print(f"       \u2717 {pkg} failed")
+    return installed, failed, skipped
+
+
+def _syn_run_catalog_commands(cmd_list, app_key=None, entry=None, os_key=None):
+    """v27.1 replacement runner for Download Center catalog commands.
+
+    * parses with shlex so quoted paths with spaces survive
+    * knows winget / wsl / scoop / npm / cargo / go + every Linux manager
+    * installs one item at a time, shows the real error, verifies after
+    * a single failure never blocks the remaining commands
+    * download-page openers (start/echo <url>) are shown, not run
+    """
+    results = {"ok": [], "failed": [], "manual": [], "skipped": []}
+    for raw in cmd_list:
+        cmd = (raw or "").strip()
+        if not cmd or cmd.startswith("#"):
+            continue
+        parts = _syn_split(cmd)
+        if not parts:
+            continue
+        exe = parts[0]
+        # repair a stale absolute python path
+        if os.path.isabs(exe) and "python" in os.path.basename(exe) and not os.path.exists(exe):
+            parts[0] = sys.executable
+            exe = sys.executable
+        leading = exe
+        rest = parts[1:]
+        if os.path.basename(exe).lower() in ("sudo", "doas") and rest:
+            leading = rest[0]
+            rest = rest[1:]
+
+        low = os.path.basename(leading).lower()
+
+        # download-page openers: show the link instead of running them
+        if low in ("start", "echo", "xdg-open", "open"):
+            url = next((p for p in parts if p.startswith("http")), None)
+            if url:
+                print(f"  \U0001f517 Open to download: {url}")
+                results["manual"].append(cmd)
+                continue
+
+        # pip -> safe installer (handles PEP 668, installs where PythonOS loads)
+        if "pip" in cmd and ("-m pip" in cmd or "pip install" in cmd or "pip3 install" in cmd):
+            pkgs = _parse_pip_packages_from_cmd(cmd)
+            local_flag = os.getenv("PYTHONOS_LOCAL_INSTALL", "0") == "1"
+            if pkgs:
+                inst, fail, skip = _syn_pip_install_many(pkgs, local=local_flag)
+                results["ok"].extend(inst)
+                results["failed"].extend(fail)
+                results["skipped"].extend(skip)
+                continue
+
+        # known managers / launchers / safe build tools -> run as argv list
+        if _syn_manager_available(leading) or low in _SYN_MANAGERS or low in _SYN_SHELL_OK:
+            argv = parts
+            print(f"  \u2192 {cmd}")
+            r = _syn_run_argv(argv)
+            if getattr(r, "returncode", 1) == 0:
+                verified = _syn_verify_installed(low, _parse_pip_packages_from_cmd(cmd))
+                if verified:
+                    print(f"     \u2713 done")
+                    results["ok"].append(cmd)
+                else:
+                    print(f"     \u26a0 command finished but the tool was not found afterwards")
+                    results["failed"].append(cmd)
+            else:
+                tail = _syn_tail(r)
+                print(f"     \u2717 failed (exit {getattr(r,'returncode','?')})")
+                if tail:
+                    for ln in tail.splitlines():
+                        print(f"       {ln}")
+                results["failed"].append(cmd)
+            continue
+
+        # nothing here can run it
+        print(f"  \u26a0 '{leading}' is not available on this system \u2014 skipped")
+        results["skipped"].append(cmd)
+
+    if app_key and isinstance(entry, dict) and os_key:
+        try:
+            _register_dynamic_app(app_key, entry, os_key)
+        except Exception:
+            pass
+
+    actionable = results["ok"] or results["failed"]
+    return bool(results["ok"]) and not results["failed"] if actionable else False
+
+
+# Clean any historical password leak as soon as this module loads.
+try:
+    _syn_scrub_install_log()
+except Exception:
+    pass
+
+_synergy_install_part7()
 
 
 if __name__ == "__main__":
