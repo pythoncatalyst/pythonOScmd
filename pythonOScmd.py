@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """pythonOScmd - Unified Terminal Operating System."""
 
-__version__ = "26.5"  # v26.5: synergy part 2 (rules, trends, search, live feeds, self-test)
+__version__ = "26.8"  # v26.8: version number shown after the name and in the status labels
 __all__ = ["PythonOSCore", "setup_logger", "initialize_core", "run_pytextos", "run_classic_command_center", "extract_embedded_files"]
 
 ################################################################################
@@ -11,7 +11,7 @@ __all__ = ["PythonOSCore", "setup_logger", "initialize_core", "run_pytextos", "r
 # Author: Ahmed Sayyed
 # Incantation: "By the power of Python, I summon forth the Terminal OS! Let it be a realm of endless possibilities, where code and creativity intertwine. May it run with the speed of light and the wisdom of ages. So mote it be!"
 # Incantation: "Dragonclaw Suche Orangatang DiluteChimp Crypto Washington Adam Religion Precession Python Terminal OS.
-# Version: pythonOScmd (Version 26.3)
+# Version: pythonOScmd26.8
 # Description: Terminal OS with monitoring, security tools, media capabilities, Communitatio Pen and Defence tools.
 # What if the OS can be like a game and a learning experience Like a terminal-based T.V. with all the features you could want?
 # TABLE OF CONTENTS:
@@ -3613,8 +3613,41 @@ class AIAssistant:
                 result["result"] = ai_result.result
                 result["meta"] = ai_result.meta
             else:
-                result["status"] = "executed"
-                result["result"] = f"Would call {script_module}.{function}({kwargs})"
+                listed = any(i["module"] == script_module and function in i["functions"] for i in self.scripts.values())
+                source = globals().get("_EMBEDDED_SOURCES", {}).get(script_module) if listed else None
+                target = None
+                if source:
+                    import sys
+                    name = script_module + "_builtin"
+                    module = sys.modules.get(name)
+                    if module is None:          # load once, so a cache or log keeps its contents
+                        module = type(sys)(name)
+                        sys.modules[name] = module
+                        exec(compile(source, name, "exec"), module.__dict__)
+                    space = module.__dict__
+                    # most listed names are methods of a class in that module
+                    def logger():
+                        if "_console_logger" not in space:
+                            space["_console_logger"] = space["setup_logger"]()
+                        return space["_console_logger"]
+                    methods = {
+                        "scan_media_directory": lambda **k: space["MediaAIEngine"]().scan_media_directory(**k),
+                        "suggest_organization": lambda directory=".", recursive=False: (lambda e: e.suggest_organization(
+                            e.scan_media_directory(directory, recursive)))(space["MediaAIEngine"]()),
+                        "list_directory": lambda path=".": space["FileExplorer"](path).list_directory(path),
+                        "search_files": lambda pattern, path=".": space["FileExplorer"](path).search_files(pattern),
+                        "load_plugin": lambda **k: space["get_plugin_manager"]().load_plugin(**k),
+                        "list_plugins": lambda: space["get_plugin_manager"]().get_all_plugins_info(),
+                        "log_entry": lambda message, component="console": logger().info(message, component) or "logged",
+                        "query_logs": lambda count=20: logger().get_recent_logs(count),
+                    }
+                    target = methods.get(function) if function in methods else space.get(function)
+                if callable(target):
+                    result["result"] = target(**kwargs)
+                    result["status"] = "success"
+                else:
+                    result["status"] = "not_available"
+                    result["result"] = f"{script_module}.{function} is listed but is not built into this version."
             if self.event_stream:
                 self.event_stream.publish("task.executed", {"task": task_name, "status": result["status"]})
         except Exception as e:
@@ -7610,11 +7643,11 @@ class GraphQLSchema:
         schema = "type Query {\\n"
         for name, query in self.queries.items():
             fields_str = ", ".join(f"{k}: {v}" for k, v in query.get("fields", {}).items())
-            schema += f"  {name}({fields_str}): {query[\"return_type\"]}\\n"
+            schema += f"  {name}({fields_str}): {query['return_type']}\\n"
         schema += "}\\n\\ntype Mutation {\\n"
         for name, mutation in self.mutations.items():
             fields_str = ", ".join(f"{k}: {v}" for k, v in mutation.get("fields", {}).items())
-            schema += f"  {name}({fields_str}): {mutation[\"return_type\"]}\\n"
+            schema += f"  {name}({fields_str}): {mutation['return_type']}\\n"
         schema += "}"
         return schema
 
@@ -9444,6 +9477,10 @@ def recover():
                 safe_print("")
                 try:
                     main_script = os.path.join(os.path.dirname(__file__), 'pythonOScmd.py')
+                    if not os.path.exists(main_script):     # the name may carry a version number
+                        import glob
+                        main_script = max(glob.glob(os.path.join(os.path.dirname(__file__), 'pythonOScmd[0-9]*.py')),
+                                          key=os.path.getmtime, default=main_script)
                     if os.path.exists(main_script):
                         import subprocess as sp
                         sp.run([sys.executable, main_script])
@@ -12024,7 +12061,7 @@ def _export_logs_to_json():
     _clear_screen()
     print_header("📤 EXPORT LOGS TO JSON")
 
-    timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     export_path = os.path.expanduser(f"~/.pythonosrc/logs_export_{timestamp}.json")
 
     try:
@@ -13306,7 +13343,7 @@ class UniversalInstallManager:
     def _log_install(self, tool_name, command, success, message):
         """Log installation attempt."""
         entry = {
-            "timestamp": datetime.datetime.now().isoformat(),
+            "timestamp": datetime.now().isoformat(),
             "tool": tool_name,
             "command": command,
             "success": success,
@@ -13802,7 +13839,7 @@ def cache_data(key, data, expire_minutes=30):
     """Cache data in SQLite swap system for performance boost."""
     try:
         created_at = datetime.now()
-        expires_at = created_at + datetime.timedelta(minutes=expire_minutes)
+        expires_at = created_at + timedelta(minutes=expire_minutes)
 
         with _db_connect() as conn:
             cursor = conn.cursor()
@@ -16020,7 +16057,7 @@ def _register_dynamic_app(app_key, entry, os_key):
         "commands": commands,
         "binaries": binaries,
         "linked": linked,
-        "installed_on": datetime.datetime.now().isoformat(),
+        "installed_on": datetime.now().isoformat(),
     }
     _save_dynamic_registry(registry)
 
@@ -16040,7 +16077,7 @@ def _sync_dynamic_from_files():
                     "commands": [],
                     "binaries": [],
                     "linked": [],
-                    "installed_on": datetime.datetime.now().isoformat(),
+                    "installed_on": datetime.now().isoformat(),
                 }
             linked = registry[name].get("linked") or []
             items = []
@@ -21588,6 +21625,7 @@ def feature_install_pentest_tools():
     input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
 
 # --- PEN TEST 600% ENHANCEMENT: 27-FEATURE SYSTEM WITH ALGORITHMS ---
+def _pt_detect_system_profile():
     profile = {
         'os': platform.system(),
         'architecture': platform.machine(),
@@ -21924,6 +21962,7 @@ def feature_pentest_toolkit():
         print(f" {BOLD}[8]{RESET} 📦 Open Download Center (Pen Test Tools)")
         print(f" {BOLD}[9]{RESET} 📶 WiFi JammER ⚠️ Legal Risk")
         print(f" {BOLD}[10]{RESET} 🕵️ LANs SPY ⚠️ Legal Risk")
+        print(f" {BOLD}[11]{RESET} 📚 Security Reference Guides")
         print(f" {BOLD}[0]{RESET} ↩️  Return to Command Center")
         print(f"{BOLD}{c}╚{'═'*50}╝{RESET}")
 
@@ -21934,6 +21973,8 @@ def feature_pentest_toolkit():
 
         if choice == '0':
             break
+        elif choice == '11':
+            _syn_screen_guides()
         elif choice == '1':
             feature_nmap_scanner()
         elif choice == '2':
@@ -22534,12 +22575,20 @@ def feature_enhanced_python_power():
         print(f" {BOLD}[8]{RESET} 🎓 Advanced Topics & Specializations")
         print(f" {BOLD}[9]{RESET} 💻 Code Templates & Boilerplates - Quick project start")
 
+        print(f"\n{BOLD}═══ MORE PYTHON TOOLS ═══{RESET}")
+        print(f" {BOLD}[10]{RESET} 🌍 Translator    {BOLD}[11]{RESET} 🧬 Metaprogramming    {BOLD}[12]{RESET} 🔁 Functional Programming")
+        print(f" {BOLD}[13]{RESET} 🎵 Audio & Signals    {BOLD}[14]{RESET} 🤖 Hardware & Robotics    {BOLD}[15]{RESET} 🔬 Scientific Modeling")
         print(f"\n{BOLD}[0]{RESET} Return to Main Menu")
 
-        choice = input(f"\n{BOLD}🎯 Select Option (0-9): {RESET}").strip()
+        choice = input(f"\n{BOLD}🎯 Select Option (0-15): {RESET}").strip()
 
         if choice == '0':
             return
+
+        elif choice in ('10', '11', '12', '13', '14', '15'):
+            {'10': _syn_screen_translate, '11': _python_power_metaprogramming, '12': _python_power_functional,
+             '13': _python_power_audio_signal, '14': _python_power_hardware_robotics,
+             '15': _python_power_scientific}[choice]()
 
         elif choice == '1':
             # AI Skill Assessment
@@ -23691,6 +23740,8 @@ def feature_defence_center():
         print(f" {BOLD}[9]{RESET} 📦 Open Download Center (Defence Tools)")
         print(f" {BOLD}[10]{RESET} 🕵️  Sherlock Username Recon")
         print(f" {BOLD}[11]{RESET} 🔍 Social Analyzer")
+        print(f" {BOLD}[12]{RESET} 🧰 Fix-it Plan (from sweeps, threats and checklists)")
+        print(f" {BOLD}[13]{RESET} ✅ Security Checklist")
         print(f" {BOLD}[0]{RESET} ↩️  Return to Command Center")
         print(f"{BOLD}{c}╚{'═'*60}╝{RESET}")
 
@@ -23736,6 +23787,10 @@ def feature_defence_center():
             feature_sherlock_tool()
         elif choice == '11':
             feature_social_analyzer()
+        elif choice == '12':
+            _syn_screen_fixit()
+        elif choice == '13':
+            _syn_screen_checklist()
         else:
             print(f"{COLORS['1'][0]}Invalid option{RESET}")
             time.sleep(1)
@@ -29031,12 +29086,23 @@ def feature_ai_app_handler(snapshot=None):
         print(f" {BOLD}[C]{RESET} Latency Probe     {BOLD}[D]{RESET} Traffic Report")
         print(f" {BOLD}[E]{RESET} Database/Logs     {BOLD}[F]{RESET} AI Data Fusion")
         print(f" {BOLD}[R]{RESET} Refresh Signals   {BOLD}[S]{RESET} Export Plan     {BOLD}[0]{RESET} Return")
+        print(f" {BOLD}[G]{RESET} Ask the AI console {BOLD}[P]{RESET} pyAI Calculators  {BOLD}[W]{RESET} What needs attention")
 
         choice = input(f"\n{BOLD}Select action: {RESET}").strip().upper()
         if choice == '0':
             return
         if choice == 'R':
             snapshot = _ai_probe_snapshot()
+            continue
+        if choice == 'G':
+            feature_ai_console()
+            continue
+        if choice == 'P':
+            _syn_screen_calculators()
+            continue
+        if choice == 'W':
+            print("\n" + _ai_attention())
+            input(f"\n{BOLD}[ Press Enter to return... ]{RESET}")
             continue
         if choice == 'S':
             export_lines = ["AI APP HANDLER PLAN", "-" * 40]
@@ -29104,7 +29170,7 @@ def _ai_cns_save_state(state):
 
 def _ai_cns_log_change(message):
     try:
-        ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         with open(_ai_cns_change_log_path(), "a", encoding="utf-8") as f:
             f.write(f"- [{ts}] {message}\n")
     except Exception:
@@ -29115,7 +29181,7 @@ def _ai_cns_queue_task(label, payload=None):
     task = {
         "label": label,
         "payload": payload or {},
-        "queued_at": datetime.datetime.now().isoformat(),
+        "queued_at": datetime.now().isoformat(),
         "status": "queued",
     }
     state["queue"].append(task)
@@ -29136,7 +29202,7 @@ def _ai_cns_export_manifest():
     except Exception:
         pass
     manifest = {
-        "generated_at": datetime.datetime.now().isoformat(),
+        "generated_at": datetime.now().isoformat(),
         "script_path": script_path,
         "script_sha256": digest,
         "display_mode": display_mode,
@@ -29178,13 +29244,21 @@ def _ai_cns_run_task(task):
                     meta["linked"] = list(set((meta.get("linked") or []) + linked))
             _save_dynamic_registry(registry)
             task["result"] = {"synced": True, "count": len(registry)}
+        elif label == "feature":
+            task["status"] = _syn_run_queued(task)
+            if task["status"] == "queued":
+                return task
+            if task["status"] == "dropped":
+                task["completed_at"] = datetime.now().isoformat()
+                return task
+            task["result"] = {"opened": (task.get("payload") or {}).get("operation")}
         else:
             task["result"] = {"note": "No handler for task"}
         task["status"] = "done"
     except Exception as exc:
         task["status"] = "error"
         task["error"] = str(exc)
-    task["completed_at"] = datetime.datetime.now().isoformat()
+    task["completed_at"] = datetime.now().isoformat()
     return task
 
 def _ai_cns_run_queue():
@@ -29197,9 +29271,14 @@ def _ai_cns_run_queue():
         if task.get("status") != "queued":
             continue
         completed = _ai_cns_run_task(task)
+        if completed.get("status") == "queued":
+            remaining.append(task)
+            continue
         state["history"].append(completed)
+    seen = {(t.get("label"), t.get("queued_at")) for t in queue}
+    remaining += [t for t in _ai_cns_load_state().get("queue", []) if (t.get("label"), t.get("queued_at")) not in seen]
     state["queue"] = remaining
-    state["last_run"] = datetime.datetime.now().isoformat()
+    state["last_run"] = datetime.now().isoformat()
     _ai_cns_save_state(state)
     return state
 
@@ -29467,6 +29546,11 @@ def feature_deep_probe_ai():
                 continue
 
             tone = "DIRECT" if rogue else "FRIENDLY"
+            if not any(w in msg.lower() for w in ("analyze", "swap", "predict")):
+                answer = _ai_offline(msg)
+                if answer:
+                    print(f"AI [{tone}]> {answer}")
+                    continue
             response = "Acknowledged."
             if "analyze" in msg.lower():
                 response = "Analysis queued. Provide a target (file, folder, or log category)."
@@ -30052,8 +30136,17 @@ def feature_enhanced_calendar():
         print(f" {BOLD}[7]{RESET} 💡 AI Productivity Insights")
         print(f" {BOLD}[8]{RESET} 🤖 Smart Scheduling Assistant")
         print(f" {BOLD}[9]{RESET} 📋 Event Planner & Templates")
+        print(f" {BOLD}[10]{RESET} 🗓️ Timeline (alerts, routines, tasks and reports by day)")
+        print(f" {BOLD}[11]{RESET} 📆 Three-Month View with Holidays")
         print(f" {BOLD}[0]{RESET} ↩️  Return")
         choice = input("\nSelect option: ").strip()
+
+        if choice == '10':
+            _syn_screen_timeline()
+            continue
+        if choice == '11':
+            feature_simple_calendar()
+            continue
 
         if choice == '0':
             break
@@ -30569,6 +30662,7 @@ W4,22,23,24,25,26,27,28''')
             input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
 
 def feature_simple_calendar():
+    from datetime import date
     print_header("📅 System Calendar")
     now = datetime.now()
     # Display current month plus next two months side-by-side
@@ -37177,15 +37271,7 @@ def feature_ai_center():
                 print(f"{COLORS['2'][0]}✅ ChatGPT opened in your browser. Press Enter to continue...{RESET}")
                 input()
             elif sub_choice == '2':
-                print(f"\n{COLORS['4'][0]}API Setup: https://platform.openai.com/api-keys{RESET}")
-                api_key = input(f"Enter your OpenAI API key (or press Enter to skip): ").strip()
-                if api_key:
-                    print(f"{COLORS['2'][0]}✅ API key saved (demo - not actually stored for security){RESET}")
-                    user_input = input(f"\n{BOLD}You: {RESET}").strip()
-                    if user_input:
-                        print(f"{COLORS['4'][0]}[*] To use API directly, run: curl https://api.openai.com/v1/chat/completions -H \"Authorization: Bearer YOUR_KEY\" ...{RESET}")
-                input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
-
+                feature_ai_console("openai")
         elif ai_choice == '2':
             print_header("🤖 Google Gemini")
             print(f"\n{COLORS['2'][0]}🔗 Launching Google Gemini in browser...{RESET}")
@@ -37201,15 +37287,7 @@ def feature_ai_center():
                 print(f"{COLORS['2'][0]}✅ Google Gemini opened in your browser. Press Enter to continue...{RESET}")
                 input()
             elif sub_choice == '2':
-                print(f"\n{COLORS['4'][0]}API Setup: https://aistudio.google.com/apikey{RESET}")
-                api_key = input(f"Enter your Google AI Studio API key (or press Enter to skip): ").strip()
-                if api_key:
-                    print(f"{COLORS['2'][0]}✅ API key configured (demo){RESET}")
-                    user_input = input(f"\n{BOLD}You: {RESET}").strip()
-                    if user_input:
-                        print(f"{COLORS['4'][0]}[*] To use API directly, run: curl https://generativelanguage.googleapis.com/v1beta/models/gemini-pro:generateContent ...{RESET}")
-                input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
-
+                feature_ai_console("gemini")
         elif ai_choice == '3':
             print_header("🤖 Microsoft Copilot")
             print(f"\n{COLORS['2'][0]}🔗 Launching Microsoft Copilot in browser...{RESET}")
@@ -37249,15 +37327,7 @@ def feature_ai_center():
                 print(f"{COLORS['2'][0]}✅ DeepSeek opened in your browser. Press Enter to continue...{RESET}")
                 input()
             elif sub_choice == '2':
-                print(f"\n{COLORS['4'][0]}API Setup: https://platform.deepseek.com/api{RESET}")
-                api_key = input(f"Enter your DeepSeek API key (or press Enter to skip): ").strip()
-                if api_key:
-                    print(f"{COLORS['2'][0]}✅ API key configured (demo){RESET}")
-                    user_input = input(f"\n{BOLD}You: {RESET}").strip()
-                    if user_input:
-                        print(f"{COLORS['4'][0]}[*] Use curl: curl https://api.deepseek.com/chat/completions ...{RESET}")
-                input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
-
+                feature_ai_console("deepseek")
         elif ai_choice == '5':
             print_header("🤖 Claude (Anthropic)")
             print(f"\n{COLORS['2'][0]}🔗 Launching Claude in browser...{RESET}")
@@ -37273,15 +37343,7 @@ def feature_ai_center():
                 print(f"{COLORS['2'][0]}✅ Claude opened in your browser. Press Enter to continue...{RESET}")
                 input()
             elif sub_choice == '2':
-                print(f"\n{COLORS['4'][0]}API Setup: https://console.anthropic.com/keys{RESET}")
-                api_key = input(f"Enter your Anthropic API key (or press Enter to skip): ").strip()
-                if api_key:
-                    print(f"{COLORS['2'][0]}✅ API key configured (demo){RESET}")
-                    user_input = input(f"\n{BOLD}You: {RESET}").strip()
-                    if user_input:
-                        print(f"{COLORS['4'][0]}[*] Use Python: pip install anthropic{RESET}")
-                input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
-
+                feature_ai_console("claude")
         elif ai_choice == '6':
             # AI Comparison Tool
             print_header("🎯 AI Model Comparison Tool")
@@ -37786,12 +37848,15 @@ def feature_graphing_calculator():
         print(f" {BOLD}[10]{RESET} 🎲 Random & Probability")
         print(f" {BOLD}[11]{RESET} 💾 Save/Load Calculations")
         print(f" {BOLD}[12]{RESET} 📖 Calculator Help & Examples")
+        print(f" {BOLD}[13]{RESET} 🧮 pyAI Calculators & Plots (24 formulas)")
         print(f" {BOLD}[0]{RESET}  ↩️  Return to Command Center")
 
         choice = input(f"\n{BOLD}🎯 Select option: {RESET}").strip().upper()
 
         if choice == '0':
             break
+        elif choice == '13':
+            _syn_screen_calculators()
         elif choice == 'A':
             safe_run("general", "Advanced_Graphing_Calculator", _calc_advanced_graphing)
         elif choice == '1':
@@ -43950,6 +44015,8 @@ def feature_media_menu():
         print(" [7] Return to Main Menu")
         print(" [8] MP3 Streamer (HTTP streams + local playback)")
         print(" [9] ASCII Tube (YouTube → ASCII + audio)")
+        print(" [10] Folder Check (size, media, sorting suggestion)")
+        print(" [11] Intelligence Explorer (find and open media or scripts)")
 
         sel = input("\n🎯 Select: ").strip()
         if sel == '1':
@@ -43987,6 +44054,10 @@ def feature_media_menu():
             except NameError:
                 print("[!] MP3 Streamer module not available. Run extract_embedded_files on next start to install.")
                 input("\n[ ⌨️ Press Enter to return... ]")
+        elif sel == '10':
+            _syn_screen_folder()
+        elif sel == '11':
+            feature_integrated_explorer()
         elif sel == '9':
             try:
                 feature_ascii_tube()
@@ -50300,7 +50371,10 @@ Process Count: {len(psutil.pids())}
                     feature_textual_widget_board()
                 elif widget_type == "calculator":
                     # Launch just the calculator
-                    os.system("python3 -c 'from pythonOScmd import feature_textual_calculator; feature_textual_calculator()'")
+                    subprocess.call([sys.executable, "-c",
+                        "import importlib.util as u, sys; p = u.spec_from_file_location('pythonOScmd', sys.argv[1]); "
+                        "m = u.module_from_spec(p); sys.modules['pythonOScmd'] = m; p.loader.exec_module(m); "
+                        "m.feature_textual_calculator()", os.path.abspath(__file__)])
             except Exception as e:
                 self._show_message(f"Error launching widget: {e}", "error")
 
@@ -50702,6 +50776,7 @@ def _format_classic_menu_display():
     # Row 9: Advanced (U, V, +, *)
     lines.append(f" {BOLD}[U]{RESET} 🎨 Enhanced  {BOLD}[V]{RESET} 🚪 Exit Enhanced  {BOLD}[+]{RESET} 📋 Logger  {BOLD}[*]{RESET} 🔒 Sec Audit")
     lines.append(f" {BOLD}[SY]{RESET} 🔗 Synergy Center  {BOLD}(live context, alerts, quick launch){RESET}")
+    lines.append(f" {BOLD}[AI]{RESET} 🧠 AI Console  {BOLD}(ask in plain words){RESET}")
 
     return "\n".join(lines)
 
@@ -52839,7 +52914,7 @@ def run_pytextos(return_to_classic=False):
                 )
                 yield Horizontal(
                     Digits("", id="clock-digits"),
-                    Static("pyA.I. --", classes="pill", id="pill-pyai"),
+                    Static(f"v{__version__}", classes="pill", id="pill-pyai"),
                     Static("CPU --", classes="pill", id="pill-cpu"),
                     Static("MEM --", classes="pill", id="pill-mem"),
                     Static("NET --", classes="pill", id="pill-net"),
@@ -52986,10 +53061,10 @@ def run_pytextos(return_to_classic=False):
                 if _is_pyai_linked():
                     dots = ["", ".", "..", "..."]
                     self._pyai_anim = (self._pyai_anim + 1) % len(dots)
-                    pill.update(f"pyA.I. Linked{dots[self._pyai_anim]}")
+                    pill.update(f"v{__version__} Linked{dots[self._pyai_anim]}")
                     pill.add_class("ok")
                 else:
-                    pill.update("pyA.I. --")
+                    pill.update(f"v{__version__}")
                     pill.set_class(False, "ok")
 
             def _refresh_float_panel(self):
@@ -53812,7 +53887,7 @@ def _create_auto_boot_files():
 REM pythonOS Auto Boot - Windows
 REM This batch file launches pythonOS from anywhere
 cd /d "{script_dir}"
-python3 pythonOScmd.py %*
+python3 "{os.path.basename(script_path)}" %*
 pause
 '''
         with open(bat_path, 'w') as f:
@@ -53825,7 +53900,7 @@ pause
 # pythonOS Auto Boot - Linux/Mac/ARM
 # This script launches pythonOS from anywhere
 cd "{script_dir}"
-python3 pythonOScmd.py "$@"
+python3 "{os.path.basename(script_path)}" "$@"
 '''
         with open(sh_path, 'w') as f:
             f.write(sh_content)
@@ -54201,7 +54276,7 @@ def feature_update_system():
         _clear_screen()
         print_header("📦 pythonOS Update Center")
 
-        print(f"\n{BOLD}Current Version:{RESET} pythonOScmd200")
+        print(f"\n{BOLD}Current Version:{RESET} pythonOScmd{__version__}")
         print(f"{BOLD}Repository:{RESET} github.com/pythoncatalyst/pythonOScmd")
 
         print(f"\n{BOLD}Update Options:{RESET}")
@@ -54536,9 +54611,9 @@ def run_classic_command_center():
                 except Exception:
                     print("🔋 Battery:           N/A")
             if _is_pyai_linked():
-                pyai_tag = f"{BOLD}{COLORS['2'][1]}pyA.I.{RESET}{BOLD}{COLORS['7'][0]} Linked{RESET} "
+                pyai_tag = f"{BOLD}{COLORS['2'][1]}v{__version__}{RESET}{BOLD}{COLORS['7'][0]} Linked{RESET} "
             else:
-                pyai_tag = ""
+                pyai_tag = f"{BOLD}{COLORS['2'][1]}v{__version__}{RESET} "
             # The first time, give prices that are already on their way a moment.
             if not _known_offline() and crypto_cache["last_update"] == 0.0:
                 crypto_snapshot()
@@ -54694,6 +54769,7 @@ def run_classic_command_center():
         elif choice == '&': safe_run("history", "Command_History", feature_command_history_search)
         elif choice == '%': safe_run("general", "Keyboard_Shortcuts", feature_keyboard_shortcuts_cheatsheet)
         elif choice == 'SY': safe_run("general", "Synergy_Center", feature_synergy_center)
+        elif choice == 'AI': safe_run("general", "AI_Console", feature_ai_console)
 
 #version 21
 
@@ -55614,7 +55690,7 @@ class SynergyHub:
         except Exception:
             raw["failed_attempts"] = 0
         try:
-            raw["threats"] = len(defence_ai.threat_log)
+            raw["threats"] = len(_syn_real_threats())   # not "VPN installed" and similar
         except Exception:
             raw["threats"] = 0
         return raw
@@ -55765,6 +55841,7 @@ class SynergyHub:
         rec["total_s"] = round(rec.get("total_s", 0.0) + seconds, 2)
         rec["last_ts"] = time.time()
         rec["category"] = str(category)
+        rec["last_failed"] = bool(failed)
         if failed:
             rec["errors"] += 1
         hrs = rec.setdefault("hours", [0] * 24)
@@ -55858,6 +55935,10 @@ class SynergyHub:
                     title = table[op][2] if op in table else op.replace("_", " ")
                     table[op] = (cat, fn, title, key)
         except Exception:
+            pass
+        try:
+            table.update(_SYN_EXTRA_FEATURES)
+        except NameError:
             pass
         if table:
             self._launch_cache = table
@@ -56197,6 +56278,7 @@ def _synergy_strip():
     except Exception:
         pass
     segs.append(("[SY] Synergy Center", dim))
+    segs.append(("[AI] AI Console", dim))
     width = shutil.get_terminal_size((80, 20)).columns - 1
     out, used = [], 0
     for text, col in segs:
@@ -56455,6 +56537,7 @@ def feature_synergy_center():
             print(f"\n{BOLD}Actions{RESET}  [Enter] Refresh  [L] Live  [B] Day Brief  [S] Security Sweep  [F] Usage  [E] Events")
             print(f"         [H] Health  [P] Performance  [X] Export report  [0] Back")
             print(f"         [/] Search  [T] Trends  [A] Alert rules  [R] Live roads/trains  [K] API keys  [Y] Self-test")
+            print(f"         [I] AI console  [G] Routines  [D] Timeline  [M] More tools")
         except Exception as e:
             print(f"{COLORS['1'][0]}Synergy view error: {e}{RESET}")
         choice = input(f"\n{BOLD}🎯 Select option: {RESET}").strip().upper()
@@ -56702,6 +56785,7 @@ _SYN_ACTIONS = {
     "notify": "show a notice",
     "pause": "pause background refreshes while true",
     "report": "save a Synergy report",
+    "queue": "add a feature or routine to the task queue (it asks before opening)",
 }
 
 
@@ -56739,6 +56823,7 @@ class SynergyRules:
     def valid(r):
         try:
             return (r["metric"] in _SYN_METRICS and r["op"] in (">", "<") and r["action"] in _SYN_ACTIONS
+                    and (r["action"] != "queue" or bool(r.get("target")))
                     and float(r["value"]) == float(r["value"]) and float(r.get("seconds", 0)) >= 0)
         except Exception:
             return False
@@ -56749,14 +56834,17 @@ class SynergyRules:
     @staticmethod
     def describe(r):
         hold = f" for {int(r.get('seconds', 0))}s" if r.get("seconds") else ""
-        return f"if {_SYN_METRICS[r['metric']][0]} {r['op']} {r['value']:g}{hold} then {_SYN_ACTIONS[r['action']]}"
+        then = _SYN_ACTIONS[r["action"]]
+        if r["action"] == "queue":
+            then = f"queue '{_syn_target_title(r['target']) or r['target']}'"
+        return f"if {_SYN_METRICS[r['metric']][0]} {r['op']} {r['value']:g}{hold} then {then}"
 
     def evaluate(self, ctx, now=None):
         """Returns alerts for rules that are currently true; fires actions once per episode."""
         now = time.time() if now is None else now
         alerts, pause = [], False
         for r in list(self.rules):
-            key = (r["metric"], r["op"], r["value"], r.get("seconds", 0), r["action"])
+            key = (r["metric"], r["op"], r["value"], r.get("seconds", 0), r["action"], r.get("target"))
             v = _SYN_METRICS[r["metric"]][1](ctx)
             true = v is not None and (v > r["value"] if r["op"] == ">" else v < r["value"])
             if not true:
@@ -56777,7 +56865,11 @@ class SynergyRules:
 
     def _fire(self, r, text):
         try:
-            SYNERGY.toasts.append(f"Alert rule: {text}")
+            SYNERGY.toast(f"Alert rule: {text}")
+            _syn_timeline_add("alert", text)
+            if r["action"] == "queue":
+                _syn_queue(r["target"])
+                SYNERGY.toast(f"Queued: {_syn_target_title(r['target'])}. Type AI, then /queue.")
             SYNERGY.emit("rule.fired", rule=self.describe(r))
             if r["action"] == "report":
                 _syn_write_json(os.path.join(DB_DIR, "synergy_rule_report.json"),
@@ -56825,6 +56917,8 @@ def _syn_screen_rules():
                     print(f"  [{i}] {_SYN_ACTIONS[a]}")
                 action = acts[int(_syn_ask("Then what?") or 1) - 1]
                 rule = {"metric": metric, "op": op, "value": value, "seconds": seconds, "action": action}
+                if action == "queue":
+                    rule["target"] = _syn_pick_target()
                 if not SynergyRules.valid(rule):
                     raise ValueError
                 if rule not in SYNERGY_RULES.rules:
@@ -56906,7 +57000,10 @@ def _syn_screen_trends():
             stats = (f"min {min(real):.0f}  avg {sum(real) / len(real):.0f}  max {max(real):.0f}"
                      if real else "no readings (N/A on this machine)")
             print(f"\n  {_SYN_METRICS[key][0]:<18}{stats}\n  {_syn_spark(vals, top)}")
-        c = _syn_ask("\n[1] 1 hour  [2] 24 hours  [Enter] Refresh  [0] Back:")
+        c = _syn_ask("\n[1] 1 hour  [2] 24 hours  [X] Explain  [Enter] Refresh  [0] Back:")
+        if c.lower() == "x":
+            print("\n" + _syn_explain_trends())
+            _syn_pause()
         if c == "0":
             return
         if c == "1":
@@ -57015,7 +57112,7 @@ class SynergyFeedError(Exception):
 
 
 def _syn_keys():
-    data = _syn_read_json(_SYN_KEYS_FILE, {})
+    data = _syn_load_keys()
     for name, env in (("tomtom", "TOMTOM_API_KEY"), ("transitland", "TRANSITLAND_API_KEY")):
         if os.environ.get(env):
             data[name] = os.environ[env]
@@ -57066,7 +57163,7 @@ def _syn_cached_feed(key, ttl, fn):
 
 def _syn_location(given=None):
     """(lat, lon, label). Your saved place first, else the same IP lookup the traffic screen uses."""
-    home = _syn_read_json(_SYN_KEYS_FILE, {}).get("home")
+    home = _syn_load_keys().get("home")
     if home:
         return float(home[0]), float(home[1]), "your saved place"
     if given and given.get("lat") is not None:
@@ -57252,14 +57349,14 @@ def _syn_screen_live():
 def _syn_screen_keys():
     import getpass
     while True:
-        saved = _syn_read_json(_SYN_KEYS_FILE, {})
+        saved = _syn_load_keys()
         have = _syn_keys()
         _clear_screen()
         print_header("🔑 API KEYS", extra_info="| stored only on this computer")
         print(f"\n  [1] TomTom (live road traffic)      {'set' if have.get('tomtom') else 'not set'}   developer.tomtom.com")
         print(f"  [2] Transitland (train departures)  {'set' if have.get('transitland') else 'not set'}   transit.land")
         print(f"  [3] Your location                   {'set' if saved.get('home') else 'from IP address'}")
-        print(f"\n  Saved in {_SYN_KEYS_FILE} as plain text readable by your account.")
+        print(f"\n  {_syn_store_text()}")
         print("  Typing is hidden. Leave empty to remove a saved value.")
         c = _syn_ask("\n[1-3] Change  [0] Back:")
         if c == "0":
@@ -57286,7 +57383,7 @@ def _syn_screen_keys():
                 continue
         else:
             continue
-        if not _syn_write_json(_SYN_KEYS_FILE, saved, private=True):
+        if not _syn_save_keys(saved):
             _syn_ask("Could not save. Press Enter.")
         _syn_feed_cache.clear()
 
@@ -57352,7 +57449,7 @@ def _syn_selftest_rows():
         except Exception as e:
             ok, detail = False, f"{type(e).__name__}: {e}"
         add(name, ok, detail)
-    add("Program", True, f"pythonOScmd {__version__}")
+    add("Program", True, f"pythonOScmd{__version__}")
     add("System", True, f"{platform.system()} {platform.release()} ({platform.machine()}), Python {platform.python_version()}")
     size = shutil.get_terminal_size((0, 0))
     add("Terminal size", size.columns >= 100, f"{size.columns}x{size.lines} (100 columns or more recommended)")
@@ -57438,7 +57535,10 @@ def _syn_screen_selftest():
 def _synergy_extra_action(choice):
     screens = {"A": ("Alert_Rules", _syn_screen_rules), "T": ("Trends", _syn_screen_trends),
                "/": ("Universal_Search", _syn_screen_search), "K": ("API_Keys", _syn_screen_keys),
-               "R": ("Live_Roads_Trains", _syn_screen_live), "Y": ("Self_Test", _syn_screen_selftest)}
+               "R": ("Live_Roads_Trains", _syn_screen_live), "Y": ("Self_Test", _syn_screen_selftest),
+               "I": ("AI_Console", feature_ai_console),
+               "G": ("Routines", _syn_screen_routines), "D": ("Timeline", _syn_screen_timeline),
+               "M": ("More_Tools", _syn_screen_more)}
     if choice not in screens:
         return False
     op, fn = screens[choice]
@@ -57518,7 +57618,1902 @@ def _synergy_install_part2():
 
 _synergy_install_part2()
 
+# ================================================================================
+# SYNERGY LAYER, PART 3 (v26.6): the AI console
+# One place to ask in plain English. Works offline with rules and the built-in
+# pyAI calculators; can also use a language model (Ollama on this computer, or
+# Claude / OpenAI / Gemini / DeepSeek with your own key). The model can only use
+# the tools below: it has no shell, and opening a feature always asks you first.
+# ================================================================================
+import re as _ai_re
+import types as _ai_types
 
+_AI_CONFIG_FILE = os.path.join(DB_DIR, "ai_config.json")
+_AI_PROVIDERS = {
+    "ollama": "Ollama (model on this computer)",
+    "claude": "Claude (Anthropic)",
+    "openai": "OpenAI",
+    "gemini": "Google Gemini",
+    "deepseek": "DeepSeek",
+}
+_AI_KEY_ENV = {"claude": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY",
+               "gemini": "GEMINI_API_KEY", "deepseek": "DEEPSEEK_API_KEY"}
+_AI_BLOCKED = _ai_re.compile(r"pentest|pwn|aircrack|tactical|radio|jamm|weapon|drone", _ai_re.I)
+_AI_MAX_STEPS = 6
+
+# ------------------------------------------------------------- calculators ----
+_ai_pyai = None
+
+
+def _ai_brain():
+    """The built-in pyAI module, loaded from the copy embedded in this file."""
+    global _ai_pyai
+    if _ai_pyai is None:
+        mod = _ai_types.ModuleType("pyai_builtin")
+        sys.modules["pyai_builtin"] = mod
+        exec(compile(EMBEDDED_PYAI, "pyai_builtin", "exec"), mod.__dict__)
+        _ai_pyai = mod
+    return _ai_pyai.PyAIBrain()
+
+
+_MU_EARTH, _R_EARTH_KM = 3.986004418e14, 6371.0
+
+
+def _p(name, label, unit="", default=None):
+    return (name, label, unit, default)
+
+
+# key -> (title, phrases, params, result unit, note, function(brain, values))
+def _ai_run(task, **fixed):
+    def call(brain, v):
+        res = brain.run(task, **dict(v, **fixed))
+        if not res.ok:
+            raise ValueError(res.meta.get("error", "calculation failed"))
+        return res.result
+    return call
+
+
+_AI_CALCS = {
+    "orbit_period": ("Orbital period around Earth", ("orbital period", "orbit period"),
+                     [_p("altitude_km", "altitude", "km")], "seconds", "circular orbit",
+                     lambda b, v: b.run("orbital_period", mu=_MU_EARTH,
+                                        semi_major_axis=(_R_EARTH_KM + v["altitude_km"]) * 1000).result),
+    "escape_velocity": ("Escape velocity from Earth", ("escape velocity",),
+                        [_p("altitude_km", "altitude", "km", 0.0)], "m/s", "",
+                        lambda b, v: b.run("orbit_escape", mu=_MU_EARTH,
+                                           radius=(_R_EARTH_KM + v["altitude_km"]) * 1000).result),
+    "delta_v": ("Rocket delta-v", ("delta v", "delta-v", "rocket equation"),
+                [_p("m0", "start mass", "kg"), _p("m1", "end mass", "kg"), _p("isp", "specific impulse", "s")],
+                "m/s", "", _ai_run("rocket_delta_v")),
+    "range": ("Projectile range (no air)", ("projectile range", "ballistic range", "how far"),
+              [_p("v0", "speed", "m/s"), _p("angle_deg", "angle", "deg")], "m", "ignores air drag",
+              _ai_run("ballistic_range")),
+    "flight_time": ("Projectile flight time (no air)", ("flight time", "time of flight"),
+                    [_p("v0", "speed", "m/s"), _p("angle_deg", "angle", "deg")], "s", "ignores air drag",
+                    _ai_run("projectile_time")),
+    "drag": ("Drag force", ("drag force", "air drag", "drag"),
+             [_p("v", "speed", "m/s"), _p("cd", "drag coefficient"), _p("area", "area", "m2"),
+              _p("rho", "air density", "kg/m3", 1.225)], "N", "", _ai_run("drag_force")),
+    "lift": ("Lift force", ("lift force", "lift"),
+             [_p("v", "speed", "m/s"), _p("cl", "lift coefficient"), _p("area", "area", "m2"),
+              _p("rho", "air density", "kg/m3", 1.225)], "N", "", _ai_run("lift_force")),
+    "reynolds": ("Reynolds number", ("reynolds",),
+                 [_p("v", "speed", "m/s"), _p("length", "length", "m"), _p("rho", "density", "kg/m3", 1.225),
+                  _p("mu", "viscosity", "Pa s", 1.81e-5)], "", "defaults are for air", _ai_run("reynolds")),
+    "bernoulli": ("Bernoulli total pressure", ("bernoulli",),
+                  [_p("v", "speed", "m/s"), _p("rho", "density", "kg/m3", 1.225),
+                   _p("p0", "static pressure", "Pa", 101325.0)], "Pa", "", _ai_run("bernoulli")),
+    "air_density": ("Air density at altitude", ("air density", "isa density"),
+                    [_p("alt_m", "altitude", "m")], "kg/m3", "standard atmosphere, up to about 11 km",
+                    _ai_run("isa_density")),
+    "conduction": ("Heat conduction", ("heat transfer", "heat conduction"),
+                   [_p("k", "conductivity", "W/mK"), _p("area", "area", "m2"), _p("dT", "temperature difference", "K"),
+                    _p("thickness", "thickness", "m")], "W", "", _ai_run("heat_transfer")),
+    "radiation": ("Thermal radiation", ("thermal radiation", "radiated power"),
+                  [_p("emissivity", "emissivity"), _p("area", "area", "m2"), _p("temp_k", "temperature", "K")],
+                  "W", "", _ai_run("thermal_radiation")),
+    "heat_index": ("Heat index", ("heat index", "feels like"),
+                   [_p("temp_c", "temperature", "C"), _p("humidity", "humidity", "%")], "C",
+                   "rough approximation, not the official heat index", _ai_run("weather_heat_index")),
+    "wind_chill": ("Wind chill", ("wind chill",),
+                   [_p("temp_c", "temperature", "C"), _p("wind_kmh", "wind speed", "km/h")], "C",
+                   "meant for 10 C or colder with some wind", _ai_run("weather_wind_chill")),
+    "radar_range": ("Radar range equation", ("radar range",),
+                    [_p("pt", "transmit power", "W"), _p("g", "antenna gain"), _p("wavelength", "wavelength", "m"),
+                     _p("sigma", "target cross-section", "m2"), _p("s_min", "minimum signal", "W")], "m",
+                    "textbook formula", _ai_run("radar_range")),
+    "sonar": ("Sonar signal excess", ("sonar",),
+              [_p("source_level", "source level", "dB"), _p("target_strength", "target strength", "dB"),
+               _p("noise_level", "noise level", "dB"), _p("detection_threshold", "detection threshold", "dB")],
+              "dB", "textbook formula", _ai_run("sonar_range")),
+    "mach_angle": ("Mach cone angle", ("mach angle", "shock angle", "mach cone"),
+                   [_p("mach", "Mach number")], "deg", "needs Mach above 1", _ai_run("shock_mach")),
+    "wind_power": ("Wind turbine power", ("turbine power", "wind turbine", "wind power"),
+                   [_p("area", "swept area", "m2"), _p("v", "wind speed", "m/s"), _p("rho", "air density", "kg/m3", 1.225),
+                    _p("cp", "power coefficient", "", 0.4)], "W", "", _ai_run("turbine_power")),
+    "burn_time": ("Fuel burn time", ("burn time", "fuel burn"),
+                  [_p("mass", "fuel mass", "kg"), _p("flow_rate", "flow rate", "kg/s")], "s", "", _ai_run("fuel_burn")),
+    "dose": ("Absorbed radiation dose", ("radiation dose", "absorbed dose"),
+             [_p("energy_j", "energy", "J"), _p("mass_kg", "mass", "kg")], "Gy", "", _ai_run("radiation_dose")),
+    "shear": ("Shear stress", ("shear stress",),
+              [_p("mu", "viscosity", "Pa s"), _p("du_dy", "velocity gradient", "1/s")], "Pa", "",
+              _ai_run("fluid_stress")),
+    "string_wave": ("Wave speed on a string", ("wave speed", "string wave"),
+                    [_p("tension", "tension", "N"), _p("linear_density", "mass per metre", "kg/m")], "m/s", "",
+                    _ai_run("wave_speed")),
+    "plasma_beta": ("Plasma beta", ("plasma beta",),
+                    [_p("pressure", "pressure", "Pa"), _p("magnetic_field_t", "magnetic field", "T")], "", "",
+                    _ai_run("plasma_beta")),
+    "efficiency": ("Efficiency index", ("efficiency index",),
+                   [_p("cpu_util", "CPU use", "%"), _p("mem_util", "memory use", "%"), _p("disk_util", "disk use", "%"),
+                    _p("efficiency", "base score", "", 100.0)], "of 100", "", _ai_run("efficiency_index")),
+}
+_AI_ANY_SIGN = ("altitude_km", "temp_c", "dT", "source_level", "target_strength", "noise_level",
+                "detection_threshold", "p0", "angle_deg")
+
+
+def _ai_calculate(key, values):
+    """Run one calculator. Returns a printable line; raises ValueError with a plain reason."""
+    if key not in _AI_CALCS:
+        raise ValueError("unknown calculator")
+    title, _ph, params, unit, note, fn = _AI_CALCS[key]
+    v = {}
+    for name, label, _u, default in params:
+        raw = values.get(name, default)
+        if raw is None:
+            raise ValueError(f"missing {label}")
+        try:
+            v[name] = float(raw)
+        except (TypeError, ValueError):
+            raise ValueError(f"{label} must be a number")
+        if not (-1e300 < v[name] < 1e300):
+            raise ValueError(f"{label} is out of range")
+        if name not in _AI_ANY_SIGN and v[name] < 0:
+            raise ValueError(f"{label} cannot be negative")
+    if key == "mach_angle" and v["mach"] <= 1:
+        raise ValueError("Mach number must be above 1")
+    if key == "delta_v" and not v["m0"] > v["m1"] > 0:
+        raise ValueError("start mass must be larger than end mass, and both above zero")
+    if "altitude_km" in v and v["altitude_km"] <= -_R_EARTH_KM:
+        raise ValueError("altitude is below the centre of the Earth")
+    try:
+        result = fn(_ai_brain(), v)
+    except (ZeroDivisionError, OverflowError):
+        raise ValueError("those inputs divide by zero or overflow")
+    if result is None or isinstance(result, complex):
+        raise ValueError("no result for those inputs")
+    inputs = ", ".join(f"{label} {v[n]:g} {u}".strip() for n, label, u, _d in params)
+    extra = f"  ({result / 60:.1f} min)" if unit == "seconds" else ""
+    return (f"{title}: {result:,.6g} {unit}".rstrip() + extra + f"\n  using {inputs}"
+            + (f"\n  note: {note}" if note else ""))
+
+
+def _ai_match_calc(text):
+    low = text.lower()
+    best = None
+    for key, spec in _AI_CALCS.items():
+        for phrase in spec[1]:
+            if _ai_re.search(r"\b" + _ai_re.escape(phrase) + r"\b", low) and (best is None or len(phrase) > best[0]):
+                best = (len(phrase), key, phrase)
+    return (best[1], best[2]) if best else (None, None)
+
+
+_AI_NUM = r"(-?\d+(?:\.\d+)?(?:e-?\d+)?)"
+# unit as typed -> (parameter unit, factor, offset)
+_AI_UNITS = [("km/h", "m/s", 1 / 3.6), ("mph", "m/s", 0.44704), ("m/s", "m/s", 1), ("km/s", "m/s", 1000),
+             ("kg/m3", "kg/m3", 1), ("kg/s", "kg/s", 1), ("kg/m", "kg/m", 1), ("kg", "kg", 1), ("km", "km", 1),
+             ("km", "m", 1000), ("m2", "m2", 1), ("m", "m", 1), ("ft", "m", 0.3048), ("degrees", "deg", 1),
+             ("deg", "deg", 1), ("%", "%", 1), ("kw", "W", 1000), ("w", "W", 1), ("pa", "Pa", 1),
+             ("db", "dB", 1), ("j", "J", 1), ("n", "N", 1), ("k", "K", 1), ("c", "C", 1), ("s", "s", 1),
+             ("t", "T", 1)]
+
+
+def _ai_parse_values(text, key, phrase=""):
+    """Pick numbers out of a sentence: 'mass 500', 'isp = 300 s', '400 km', '30 mph'."""
+    params = _AI_CALCS[key][2]
+    low = " " + text.lower().replace(",", "") + " "
+    if phrase:
+        low = low.replace(phrase, " ")
+    out, used = {}, []
+
+    def free(span):
+        return all(span[1] <= a or span[0] >= b for a, b in used)
+    # 1) by name
+    for name, label, unit, _d in params:
+        for alias in {name.lower(), label.lower()}:
+            m = _ai_re.search(r"(?<![a-z0-9_])" + _ai_re.escape(alias) + r"\s*(?:of|is|=|:)?\s*" + _AI_NUM
+                              + r"(?![\d.])\s*([a-z%/0-9]*)", low)
+            if m and free(m.span(1)):
+                val = float(m.group(1))
+                for typed, target, factor in _AI_UNITS:
+                    if m.group(2) == typed and target == unit:
+                        val *= factor
+                        break
+                out[name] = val
+                used.append(m.span(1))
+                break
+    # 2) by unit
+    for name, _l, unit, _d in params:
+        if name in out or not unit:
+            continue
+        for typed, target, factor in _AI_UNITS:
+            if target != unit:
+                continue
+            found = None
+            for m in _ai_re.finditer(r"(?<![\w.])" + _AI_NUM + r"\s*" + _ai_re.escape(typed) + r"(?![a-z0-9/])", low):
+                if free(m.span(1)):
+                    found = m
+                    break
+            if found:
+                out[name] = float(found.group(1)) * factor
+                used.append(found.span(1))
+                break
+    # 3) one number left and one required value missing
+    missing = [p[0] for p in params if p[0] not in out and p[3] is None]
+    left = [m for m in _ai_re.finditer(r"(?<![\w.])" + _AI_NUM + r"(?![\w.])", low) if free(m.span(1))]
+    if len(missing) == 1 and len(left) == 1:
+        out[missing[0]] = float(left[0].group(1))
+    return out
+
+
+def _ai_ask_calc(key, have):
+    """Ask for whatever is missing. Returns None if the user leaves."""
+    values = dict(have)
+    for name, label, unit, default in _AI_CALCS[key][2]:
+        if name in values:
+            continue
+        if default is not None:
+            values[name] = default
+            continue
+        while True:
+            raw = _syn_ask(f"  {label}{' (' + unit + ')' if unit else ''}, or Enter to cancel:")
+            if not raw:
+                return None
+            try:
+                values[name] = float(raw)
+                break
+            except ValueError:
+                print("  Please type a number.")
+    return values
+
+
+def _syn_screen_calculators():
+    keys = list(_AI_CALCS)
+    while True:
+        _clear_screen()
+        print_header("🧮 pyAI CALCULATORS", extra_info="| built in, works offline")
+        for i in range(0, len(keys), 2):
+            print("  " + "".join(f"[{i + j + 1:>2}] {_AI_CALCS[k][0]:<36}" for j, k in enumerate(keys[i:i + 2])))
+        c = _syn_ask("\nNumber, or [0] Back:")
+        if c in ("", "0"):
+            return
+        if c.isdigit() and 1 <= int(c) <= len(keys):
+            key = keys[int(c) - 1]
+            print(f"\n{BOLD}{_AI_CALCS[key][0]}{RESET}")
+            have = {}
+            for name, label, unit, default in _AI_CALCS[key][2]:
+                if default is not None:
+                    raw = _syn_ask(f"  {label}{' (' + unit + ')' if unit else ''} [{default:g}]:")
+                    if raw:
+                        have[name] = raw
+            values = _ai_ask_calc(key, have)
+            if values is not None:
+                try:
+                    answer = _ai_calculate(key, values)
+                except ValueError as e:
+                    print(f"\n⚠️  {e}")
+                    _syn_ask("\n[ Press Enter... ]")
+                    continue
+                print("\n" + answer)
+                _ai_after_calc(key, values, answer)
+
+
+# ------------------------------------------------------- features and facts ----
+def _ai_features(query="", limit=8):
+    """Features the assistant may open (offensive and radio tools are left to the menu)."""
+    words = [w for w in _ai_re.findall(r"[a-z0-9]+", query.lower().replace("wi-fi", "wifi").replace("_", " "))
+             if w not in ("the", "a", "an", "my", "open", "run", "start", "launch", "show", "me", "please", "of")]
+    scored = []
+    for op, (cat, fn, title, _key) in SYNERGY.launch_table().items():
+        if _AI_BLOCKED.search(f"{op} {title} {cat} {getattr(fn, '__name__', '')}"):
+            continue
+        hay = f"{op} {title} {cat} {getattr(fn, '__name__', '')}".lower().replace("_", " ").replace("wi-fi", "wifi")
+        score = sum(2 if _ai_re.search(r"\b" + w, hay) else 1 if len(w) > 3 and w in hay else 0 for w in words)
+        if score or not words:
+            scored.append((-score, title, op))
+    return [(op, title) for _s, title, op in sorted(scored)[:limit]]
+
+
+def _ai_open_feature(op):
+    """Always asks first. Returns a sentence saying what happened."""
+    table = SYNERGY.launch_table()
+    if op not in table or not any(o == op for o, _t in _ai_features("", limit=10_000)):
+        return "That feature is not available to the assistant. Open it from the main menu."
+    cat, fn, title, _k = table[op]
+    if _syn_ask(f"\n▶ Open '{title}'? (y/N):").lower() != "y":
+        return f"Not opened: you declined '{title}'."
+    safe_run(cat, op, fn)
+    return f"'{title}' was opened and closed again."
+
+
+def _ai_status_text(processes=True):
+    c = SYNERGY.sample()
+    lines = [f"CPU {c.get('cpu', 0):.0f}%, memory {c.get('mem', 0):.0f}%, disk {c.get('disk', 0):.0f}% full",
+             f"Load score {c.get('stress', 0):.0f}/100 ({c.get('verdict', '?')})",
+             "Internet: " + ("offline" if c.get("online") is False else "online" if c.get("online") else "unknown")]
+    if c.get("temp_c") is not None:
+        lines.append(f"Temperature {c['temp_c']:.0f} C")
+    if c.get("battery"):
+        lines.append(f"Battery {c['battery'][0]:.0f}%{' (charging)' if c['battery'][1] else ''}")
+    if processes and PSUTIL_AVAILABLE and psutil:
+        try:
+            procs = [p.info for p in psutil.process_iter(["name", "memory_percent"])]
+            procs.sort(key=lambda p: p.get("memory_percent") or 0, reverse=True)
+            lines.append("Using the most memory: " + ", ".join(
+                f"{p.get('name') or '?'} {p.get('memory_percent') or 0:.1f}%" for p in procs[:5]))
+        except Exception:
+            pass
+    return "\n".join(lines)
+
+
+def _ai_diagnose():
+    text = _ai_status_text()
+    c = SYNERGY.ctx or {}
+    tips = []
+    if c.get("cpu", 0) > 80:
+        tips.append("The processor is busy now: check Process Intelligence for what is using it.")
+    if c.get("mem", 0) > 85:
+        tips.append("Memory is nearly full: close the large programs listed above.")
+    if c.get("disk", 0) > 90:
+        tips.append("The disk is nearly full, which slows many computers: free some space.")
+    if (c.get("temp_c") or 0) > 80:
+        tips.append("It is running hot, which makes computers slow down: check vents and fans.")
+    if not tips:
+        tips.append("Nothing in these readings explains slowness right now. Ask again while it is happening.")
+    return text + "\n" + "\n".join("• " + t for t in tips)
+
+
+def _ai_attention(private=True):
+    """One list from alerts, rules, Defence AI, failed features and recent trends."""
+    c = SYNERGY.sample()
+    items = [f"[{a['level']}] {a['src']}: {a['text']}" for a in c.get("alerts", [])]
+    try:
+        for t in (_syn_real_threats()[-3:] if private else []):
+            items.append(f"[defence] {t.get('type')} ({t.get('severity')}): {t.get('description')}")
+    except Exception:
+        pass
+    for key, label in (("cpu", "CPU"), ("mem", "Memory")):
+        vals = [v for v in SYNERGY_HISTORY.series(key, 3600) if v is not None]
+        if len(vals) >= 5 and sum(vals) / len(vals) > 75:
+            items.append(f"[trend] {label} averaged {sum(vals) / len(vals):.0f}% over the last hour")
+    for op, rec in list(SYNERGY.features.items()):
+        if rec.get("last_failed") and time.time() - rec.get("last_ts", 0) < 86400:
+            items.append(f"[failed] {op.replace('_', ' ')} had an error the last time it ran ({_syn_ago(rec['last_ts'])})")
+    waiting = _ai_cns_load_state().get("queue", [])
+    if waiting:
+        items.append(f"[queue] waiting for you: {', '.join(_syn_task_title(t) for t in waiting[:4])} (AI console: /queue)")
+    try:
+        items += [f"[advice] {r}" for r in _ai_recommendations(_ai_probe_snapshot())[:3]]
+    except Exception:
+        pass
+    return "\n".join(items) if items else "Nothing needs attention right now."
+
+
+def _ai_schedule(op):
+    return _syn_queue(op)
+
+
+# ---------------------------------------------------------- offline brain ----
+_AI_HELP = """Ask in plain words, for example:
+  why is my computer slow          what needs attention
+  orbital period at 400 km         delta v m0 500 m1 200 isp 300
+  wind chill -5 C 30 km/h          open the wifi toolkit
+  search perf                      schedule perf stats
+  now at 800 km (changes the last calculation)      plot      drag force speed ans
+  run morning check                what happened today
+  explain my trends                translate good morning to spanish
+Commands: /calc calculators   /model choose a model   /queue run queued tasks
+          /routines  /trends  /plot  /timeline  /fixit  /checklist  /more tools
+          /local <text> answer without the model   /clear forget this chat
+          /scripts run a built-in script function   0 back"""
+
+
+def _ai_offline(text, interactive=True):
+    """Answer with rules and calculators. Returns None if it does not understand."""
+    low = text.lower().strip()
+    if low in ("help", "/help", "?", "what can you do"):
+        return _AI_HELP
+    more = _ai_more(low, interactive)
+    if more is not None:
+        return more
+    m = _ai_re.match(r"(?:please )?(search|find|look for)\s+(.+)", low)
+    if m:
+        hits = _syn_search(m.group(2), limit=12)
+        return "\n".join(f"{k:<8} {t}" for k, t, _d in hits) or f"Nothing found for '{m.group(2)}'."
+    key, phrase = _ai_match_calc(low)
+    if key:
+        have = _ai_parse_values(low, key, phrase)
+        need = [p[1] for p in _AI_CALCS[key][2] if p[0] not in have and p[3] is None]
+        if need:
+            if not interactive:
+                return f"{_AI_CALCS[key][0]} also needs: {', '.join(need)}."
+            print(f"\n{_AI_CALCS[key][0]}:")
+            have = _ai_ask_calc(key, have)
+            if have is None:
+                return "Cancelled."
+        try:
+            answer = _ai_calculate(key, have)
+            _ai_remember(key, have)
+            return answer
+        except ValueError as e:
+            return f"Cannot calculate that: {e}."
+    m = _ai_re.match(r"(?:please )?(schedule|queue)\s+(.+)", low)
+    if m:
+        found = _ai_features(m.group(2), limit=1)
+        return _ai_schedule(found[0][0]) if found else "I could not find that feature."
+    m = _ai_re.match(r"(?:please |can you )?(open|run|start|launch)\s+(.+)", low)
+    if m:
+        found = _ai_features(m.group(2), limit=1)
+        if not found:
+            return "I could not find a feature I can open for that. Try 'search ...' or the main menu."
+        return _ai_open_feature(found[0][0]) if interactive else f"Matching feature: {found[0][1]}."
+    if _ai_re.search(r"\b(attention|alerts?|anything wrong|problems?|warnings?)\b", low):
+        return _ai_attention()
+    if _ai_re.search(r"\b(weather|forecast)\b", low):
+        w = weather_snapshot() or {}
+        return (f"{w.get('temp')} in {w.get('city')}, humidity {w.get('humidity')}, wind {w.get('wind')}"
+                if w.get("ok") else "Weather is not available (offline or not loaded yet).")
+    if _ai_re.search(r"\b(slow|status|health|cpu|memory|ram|disk|battery|temperature|hot|internet|network|readiness)\b", low):
+        return _ai_diagnose()
+    return _ai_suggest(low, interactive)
+
+
+# ----------------------------------------------------------------- models ----
+def _ai_config():
+    cfg = _syn_read_json(_AI_CONFIG_FILE, {})
+    if cfg.get("provider") not in _AI_PROVIDERS:
+        cfg["provider"] = None
+    cfg.setdefault("ollama_url", "http://localhost:11434")
+    cfg.setdefault("models", {})
+    cfg.setdefault("share", False)
+    return cfg
+
+
+def _ai_key(provider):
+    env = _AI_KEY_ENV.get(provider)
+    return (os.environ.get(env) if env else None) or _syn_load_keys().get(provider)
+
+
+def _ai_is_local(provider, cfg):
+    return provider == "ollama" and bool(_ai_re.match(r"https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?/?$",
+                                                      cfg["ollama_url"]))
+
+
+def _ai_http(method, url, provider, cfg, body=None):
+    try:
+        import requests
+    except ImportError:
+        raise SynergyFeedError("the requests library is not installed")
+    key = _ai_key(provider)
+    head = {"content-type": "application/json"}
+    if provider == "claude":
+        head.update({"x-api-key": key or "", "anthropic-version": "2026-10-21"})
+    elif provider == "gemini":
+        head["x-goog-api-key"] = key or ""
+    elif provider in ("openai", "deepseek"):
+        head["Authorization"] = f"Bearer {key or ''}"
+    session = requests.Session()
+    if _ai_is_local(provider, cfg):
+        session.trust_env = False            # never send a local request through a proxy
+    try:
+        r = session.request(method, url, headers=head, json=body, timeout=(8, 240), allow_redirects=False)
+    except Exception as exc:
+        if provider == "ollama":
+            raise SynergyFeedError(f"Ollama is not answering at {cfg['ollama_url']}. Is it installed and running?")
+        raise SynergyFeedError(f"could not reach the service ({type(exc).__name__})")
+    if r.status_code != 200:
+        try:
+            err = r.json().get("error")
+            detail = err.get("message") if isinstance(err, dict) else str(err or "")
+        except Exception:
+            detail = ""
+        if key:
+            detail = detail.replace(key, "[key]")
+        if r.status_code in (401, 403):
+            raise SynergyFeedError("the service rejected the API key " + detail[:160])
+        raise SynergyFeedError(f"service error {r.status_code}: {detail[:200]}")
+    try:
+        return r.json()
+    except ValueError:
+        raise SynergyFeedError("service sent an unreadable answer")
+
+
+def _ai_base(provider, cfg):
+    return {"claude": "https://api.anthropic.com/v1", "openai": "https://api.openai.com/v1",
+            "gemini": "https://generativelanguage.googleapis.com/v1beta", "deepseek": "https://api.deepseek.com",
+            "ollama": cfg["ollama_url"].rstrip("/") + "/api"}[provider]
+
+
+def _ai_list_models(provider, cfg):
+    """Ask the service which models it has, so no model name here goes stale."""
+    base = _ai_base(provider, cfg)
+    if provider == "ollama":
+        return [m.get("name") for m in _ai_http("GET", base + "/tags", provider, cfg).get("models", [])]
+    if provider == "gemini":
+        data = _ai_http("GET", base + "/models?pageSize=200", provider, cfg)
+        return [m["name"].split("/", 1)[-1] for m in data.get("models", [])
+                if "generateContent" in m.get("supportedGenerationMethods", [])]
+    data = _ai_http("GET", base + "/models" + ("?limit=100" if provider == "claude" else ""), provider, cfg)
+    ids = [m.get("id") for m in data.get("data", []) if m.get("id")]
+    if provider == "openai":
+        ids = sorted(i for i in ids if i.startswith(("gpt", "o")) and not _ai_re.search(
+            r"audio|realtime|image|tts|transcribe|embedding|moderation|search", i))
+    return ids
+
+
+def _ai_tools():
+    calc_list = "; ".join(f"{k}({', '.join(p[0] + ('=' + format(p[3], 'g') if p[3] is not None else '') + (' [' + p[2] + ']' if p[2] else '') for p in s[2])})"
+                          for k, s in _AI_CALCS.items())
+    obj = lambda props, req=(): {"type": "object", "properties": props, "required": list(req)}
+    text = {"type": "string"}
+    return [
+        ("calculate", "Run a built-in physics/engineering calculator. Calculators and parameters: " + calc_list,
+         obj({"calculator": text, "values": {"type": "object", "description": "parameter name to number"}},
+             ("calculator", "values"))),
+        ("system_status", "Current CPU, memory, disk, load, network, temperature and alerts of this computer.", obj({})),
+        ("explain_trends", "What this computer's readings did in the last hour and patterns across days.", obj({})),
+        ("run_routine", "Run a routine for the user after asking them. Names: " + ", ".join(_syn_routines()),
+         obj({"name": text}, ("name",))),
+        ("find_features", "Search this program's features. Returns ids to use with open_feature.",
+         obj({"query": text}, ("query",))),
+        ("open_feature", "Open one feature for the user. The program asks the user to confirm.",
+         obj({"feature_id": text}, ("feature_id",))),
+        ("schedule_feature", "Add a feature to the task queue; the user runs the queue later.",
+         obj({"feature_id": text}, ("feature_id",))),
+    ]
+
+
+def _ai_tool(name, args, share):
+    """Run one tool request from a model. Everything it returns goes back to that model."""
+    try:
+        args = args if isinstance(args, dict) else json.loads(args or "{}")
+        if name == "calculate":
+            values = args.get("values")
+            values = values if isinstance(values, dict) else json.loads(values or "{}")
+            out = _ai_calculate(str(args.get("calculator")), values)
+        elif name == "system_status":
+            if not share:
+                return "The user has not allowed system readings to be shared with this service."
+            out = _ai_status_text() + "\nAlerts:\n" + _ai_attention(private=False)
+        elif name == "explain_trends":
+            if not share:
+                return "The user has not allowed system readings to be shared with this service."
+            out = _syn_explain_trends()
+        elif name == "run_routine":
+            out = _syn_run_routine(str(args.get("name")))     # results stay on screen, only this status goes back
+        elif name == "find_features":
+            out = "\n".join(f"{op}: {title}" for op, title in _ai_features(str(args.get("query", "")))) or "none found"
+        elif name == "open_feature":
+            out = _ai_open_feature(str(args.get("feature_id")))
+        elif name == "schedule_feature":
+            out = _ai_schedule(str(args.get("feature_id")))
+        else:
+            return "unknown tool"
+        print(f"  · used {name}")
+        return out
+    except Exception as exc:
+        return f"tool failed: {exc}"
+
+
+_AI_SYSTEM = ("You are the assistant inside pythonOScmd, a terminal program. Answer briefly in plain text "
+              "without markdown. Use the calculate tool for numbers it covers. Use find_features before "
+              "open_feature. You cannot run commands or read files. Say so if asked to.")
+
+
+def _ai_chat(provider, cfg, history, text, tools=True):
+    """One user turn, including any tool calls. history is [(role, text)] and is updated on success."""
+    model = cfg["models"].get(provider)
+    if not model:
+        raise SynergyFeedError("no model chosen yet: type /model")
+    if provider != "ollama" and not _ai_key(provider):
+        raise SynergyFeedError("no API key saved for this service: type /model")
+    share = cfg["share"] or _ai_is_local(provider, cfg)
+    base, tools = _ai_base(provider, cfg), _ai_tools() if tools else []
+    turns = history[-12:] + [("user", text)]
+    said = []
+    if provider == "claude":
+        msgs = [{"role": r, "content": t} for r, t in turns]
+        spec = [{"name": n, "description": d, "input_schema": s} for n, d, s in tools]
+        for _ in range(_AI_MAX_STEPS):
+            data = _ai_http("POST", base + "/messages", provider, cfg, {
+                "model": model, "max_tokens": 1500, "system": _AI_SYSTEM, "messages": msgs, **({"tools": spec} if spec else {})})
+            blocks = data.get("content") or []
+            said += [b.get("text", "") for b in blocks if b.get("type") == "text"]
+            calls = [b for b in blocks if b.get("type") == "tool_use"]
+            if not calls:
+                break
+            msgs.append({"role": "assistant", "content": blocks})
+            msgs.append({"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": b["id"], "content": _ai_tool(b["name"], b.get("input"), share)}
+                for b in calls]})
+    elif provider == "gemini":
+        msgs = [{"role": "user" if r == "user" else "model", "parts": [{"text": t}]} for r, t in turns]
+        spec = [{"name": n, "description": d, **({"parameters": s} if s["properties"] else {})} for n, d, s in tools]
+        for _ in range(_AI_MAX_STEPS):
+            data = _ai_http("POST", f"{base}/models/{model}:generateContent", provider, cfg, {
+                "systemInstruction": {"parts": [{"text": _AI_SYSTEM}]}, "contents": msgs,
+                **({"tools": [{"functionDeclarations": spec}]} if spec else {})})
+            content = ((data.get("candidates") or [{}])[0].get("content")) or {}
+            parts = content.get("parts") or []
+            said += [p["text"] for p in parts if p.get("text") and not p.get("thought")]
+            calls = [p["functionCall"] for p in parts if p.get("functionCall")]
+            if not calls:
+                break
+            msgs.append(content)             # returned unchanged, including any signatures
+            replies = []
+            for c in calls:
+                reply = {"name": c["name"], "response": {"result": _ai_tool(c["name"], c.get("args"), share)}}
+                if c.get("id"):
+                    reply["id"] = c["id"]
+                replies.append({"functionResponse": reply})
+            msgs.append({"role": "user", "parts": replies})
+    else:                                    # OpenAI, DeepSeek and Ollama share one shape
+        msgs = [{"role": "system", "content": _AI_SYSTEM}] + [{"role": r, "content": t} for r, t in turns]
+        spec = [{"type": "function", "function": {"name": n, "description": d, "parameters": s}} for n, d, s in tools]
+        extra = {}
+        for _ in range(_AI_MAX_STEPS):
+            body = {"model": model, "messages": msgs, **({"tools": spec} if spec else {}), **extra}
+            if provider == "ollama":
+                body["stream"] = False
+            url = base + ("/chat" if provider == "ollama" else "/chat/completions")
+            try:
+                data = _ai_http("POST", url, provider, cfg, body)
+            except SynergyFeedError as e:
+                msg = str(e).lower()
+                if provider == "openai" and "reasoning_effort" in msg and not extra:
+                    extra = {"reasoning_effort": "none"}
+                    body.update(extra)
+                    data = _ai_http("POST", url, provider, cfg, body)
+                elif provider == "ollama" and "does not support tools" in msg:
+                    body.pop("tools")        # plain chat with models that cannot use tools
+                    data = _ai_http("POST", url, provider, cfg, body)
+                else:
+                    raise
+            message = data.get("message") if provider == "ollama" else (data.get("choices") or [{}])[0].get("message")
+            message = message or {}
+            if message.get("content"):
+                said.append(message["content"])
+            calls = message.get("tool_calls") or []
+            if not calls:
+                break
+            msgs.append(message)
+            for c in calls:
+                fn = c.get("function") or {}
+                result = _ai_tool(fn.get("name"), fn.get("arguments"), share)
+                if provider == "ollama":
+                    msgs.append({"role": "tool", "tool_name": fn.get("name"), "content": result})
+                else:
+                    msgs.append({"role": "tool", "tool_call_id": c.get("id"), "content": result})
+    answer = "\n".join(s.strip() for s in said if s and s.strip())
+    answer = _ai_re.sub(r"(?s)<think>.*?</think>", "", answer).strip() or "(no answer)"
+    history.append(("user", text))
+    history.append(("assistant", answer))
+    return answer
+
+
+def _ai_clean(text):
+    """Model text is shown on a terminal: drop control characters and escape codes."""
+    return _ai_re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", str(text))
+
+
+def _syn_screen_model_setup(preset=None):
+    import getpass
+    cfg = _ai_config()
+    names = list(_AI_PROVIDERS)
+    _clear_screen()
+    print_header("🤖 CHOOSE A MODEL", extra_info="| your keys stay on this computer")
+    if preset is None:
+        for i, p in enumerate(names, 1):
+            print(f"  [{i}] {_AI_PROVIDERS[p]}" + ("   (current)" if p == cfg["provider"] else ""))
+        print(f"  [{len(names) + 1}] None: use only the built-in offline assistant")
+        c = _syn_ask("\nChoice, or [0] Back:")
+        if c == str(len(names) + 1):
+            cfg["provider"] = None
+            _syn_write_json(_AI_CONFIG_FILE, cfg, private=True)
+            return
+        if not (c.isdigit() and 1 <= int(c) <= len(names)):
+            return
+        preset = names[int(c) - 1]
+    if preset == "ollama":
+        url = _syn_ask(f"Ollama address [{cfg['ollama_url']}]:")
+        if url:
+            if not _ai_re.match(r"https?://[^\s/]+/?$", url):
+                _syn_ask("That is not an address like http://localhost:11434. Press Enter.")
+                return
+            cfg["ollama_url"] = url.rstrip("/")
+    else:
+        have = bool(_ai_key(preset))
+        print(f"\nAPI key: {'saved. Press Enter to keep it.' if have else 'not saved yet.'}")
+        key = getpass.getpass("Paste your key (hidden): ").strip()
+        if key:
+            saved = _syn_load_keys()
+            saved[preset] = key
+            _syn_save_keys(saved)
+            print("  " + _syn_store_text())
+        elif not have:
+            return
+    try:
+        models = [m for m in _ai_list_models(preset, cfg) if m]
+    except SynergyFeedError as e:
+        print(f"\n⚠️  {e}")
+        _syn_ask("Press Enter.")
+        return
+    if not models:
+        print("\nNo models found." + (" Install one first, for example: ollama pull llama3.2" if preset == "ollama" else ""))
+        _syn_ask("Press Enter.")
+        return
+    current = cfg["models"].get(preset)
+    preferred = current or ("claude-sonnet-5-6" if "claude-sonnet-5-6" in models else models[0])
+    print("\nModels:")
+    for i, m in enumerate(models[:40], 1):
+        print(f"  [{i:>2}] {m}")
+    c = _syn_ask(f"\nNumber or model name [{preferred}]:")
+    cfg["models"][preset] = models[int(c) - 1] if c.isdigit() and 1 <= int(c) <= len(models[:40]) else (c or preferred)
+    cfg["provider"] = preset
+    if not _ai_is_local(preset, cfg):
+        print("\nYour questions will be sent to this service. It may charge for use.")
+        cfg["share"] = _syn_ask("Also let it see system readings (CPU, memory, disk, alerts, names of the "
+                                "biggest programs)? (y/N):").lower() == "y"
+    _syn_write_json(_AI_CONFIG_FILE, cfg, private=True)
+
+
+def _ai_run_queue():
+    n = len(_ai_cns_load_state().get("queue", []))
+    if not n:
+        print("The task queue is empty.")
+        return
+    _ai_cns_run_queue()
+    left = len(_ai_cns_load_state().get("queue", []))
+    print("Queue finished." + (f" {left} kept for later." if left else ""))
+
+
+def _ai_assistant():
+    mod = _ai_types.ModuleType("ai_assistant_builtin")
+    sys.modules[mod.__name__] = mod
+    exec(compile(EMBEDDED_AI_ASSISTANT, mod.__name__, "exec"), mod.__dict__)
+    mod._EMBEDDED_SOURCES = {name: globals().get("EMBEDDED_" + name.upper()) for name in
+                             ("cache_engine", "event_stream", "media_ai", "file_explorer",
+                              "plugin_system", "logger_system")}
+    helper = mod.AIAssistant()
+    _ai_brain()
+    helper.register_dependencies(ai_brain=_ai_pyai.PyAIBrain())
+    return helper
+
+
+def _ai_run_script():
+    """The built-in AI Assistant: run one of the script functions in its registry."""
+    helper = _ai_assistant()
+    rows = [(info["module"], fn) for info in helper.scripts.values() for fn in info["functions"]]
+    for i, (mod, fn) in enumerate(rows, 1):
+        print(f"  [{i:>2}] {mod}.{fn}")
+    c = _syn_ask("\nNumber, or Enter to cancel:")
+    if not (c.isdigit() and 1 <= int(c) <= len(rows)):
+        return
+    mod, fn = rows[int(c) - 1]
+    raw = _syn_ask('Arguments as name=value, separated by ";" (Enter for none):')
+    args = {}
+    for part in filter(None, (x.strip() for x in raw.split(";"))):
+        name, _, value = part.partition("=")
+        try:
+            args[name.strip()] = json.loads(value.strip())
+        except ValueError:
+            args[name.strip()] = value.strip()
+    if _syn_ask(f"Run {mod}.{fn}? (y/N):").lower() != "y":
+        return
+    res = helper.execute_task("console", mod, fn, **args)
+    print(f"Status: {res.get('status')}")
+    print(res.get("error") or res.get("result") if res.get("result") is not None or res.get("error") else res.get("meta", ""))
+
+
+def feature_ai_console(provider=None):
+    """Plain-English assistant over calculators, system readings, search and features."""
+    if provider:
+        cfg = _ai_config()
+        if provider != "ollama" and not _ai_key(provider) or not cfg["models"].get(provider):
+            _syn_screen_model_setup(provider)
+        else:
+            cfg["provider"] = provider
+            _syn_write_json(_AI_CONFIG_FILE, cfg, private=True)
+    history = []
+    SYNERGY.start()
+    _clear_screen()
+    print_header("🧠 AI CONSOLE", extra_info="| type help for examples, 0 to go back")
+    while True:
+        cfg = _ai_config()
+        who = cfg["provider"]
+        label = f"{_AI_PROVIDERS[who]}: {cfg['models'].get(who) or 'no model'}" if who else "built-in, offline"
+        try:
+            text = _syn_ask(f"\n[{label}]\nYou>")
+        except (EOFError, KeyboardInterrupt):
+            return
+        low = text.lower()
+        if low in ("0", "exit", "quit", "q", "/exit"):
+            return
+        if not text:
+            continue
+        try:
+            if low == "/model":
+                _syn_screen_model_setup()
+            elif low == "/calc":
+                _syn_screen_calculators()
+            elif low in _AI_COMMANDS:
+                _AI_COMMANDS[low]()
+            elif low.startswith("/") and not low.startswith("/local ") and low not in (
+                    "/model", "/calc", "/queue", "/clear", "/scripts", "/help"):
+                print(_ai_suggest(low))
+            elif low == "/scripts":
+                _ai_run_script()
+            elif low == "/queue":
+                _ai_run_queue()
+            elif low == "/clear":
+                history.clear()
+                print("Chat forgotten.")
+            elif low.startswith("/local "):
+                print("\n" + (_ai_offline(text[7:]) or "I don't understand that offline. Type help for examples."))
+            elif who and low not in ("help", "/help"):
+                try:
+                    print("  thinking... (Ctrl+C to stop)")
+                    print("\n" + _ai_clean(_ai_chat(who, cfg, history, text)))
+                except SynergyFeedError as e:
+                    print(f"\n⚠️  {e}")
+                    fallback = _ai_offline(text)
+                    if fallback:
+                        print("\nBuilt-in answer instead:\n" + fallback)
+            else:
+                print("\n" + (_ai_offline(text) or "I don't understand that offline. Type help for examples, "
+                                                      "or /model to add a language model."))
+        except KeyboardInterrupt:
+            print("\nStopped.")
+        except Exception as exc:
+            print(f"\n⚠️  Something went wrong: {type(exc).__name__}: {exc}")
+
+
+
+
+
+# ================================================================================
+# SYNERGY LAYER, PART 4 (v26.7): existing parts linked together
+# Unused screens and modules opened, routines, alert rules that queue features,
+# plots of calculator results, a timeline on the calendar, trend explanations,
+# a smarter offline console, and API keys kept in the system's own key storage.
+# ================================================================================
+_SYN_ROUTINES_FILE = os.path.join(DB_DIR, "synergy_routines.json")
+_SYN_TIMELINE_FILE = os.path.join(DB_DIR, "synergy_timeline.json")
+_SYN_DAILY_FILE = os.path.join(DB_DIR, "synergy_daily.json")
+_SYN_CHECKLIST_FILE = os.path.join(DB_DIR, "synergy_checklists.json")
+_SYN_REAL_THREATS = ("MALWARE", "PHISHING", "INTRUSION", "VULNERABILITY", "ANOMALY")
+_syn_file_lock = threading.RLock()
+
+
+def _syn_pause():
+    _syn_ask("\n[ Press Enter to return... ]")
+
+
+def _syn_save_text(category, name, text, ask=True):
+    """Save to the Logs Center and say honestly whether it worked. Returns the path or None."""
+    if ask and _syn_ask("\nSave this to the Logs Center? (y/N):").lower() != "y":
+        return None
+    try:
+        os.makedirs(os.path.join(LOG_DIR, category), exist_ok=True)
+        path = save_log_file(category, name, text, prompt_user=False)
+    except Exception:
+        path = None
+    if not path:                            # save_log_file prints the path itself when it works
+        print("Could not save it.")
+    return path
+
+
+# ------------------------------------------------------------ key storage ----
+_syn_keys_cache = {"stamp": None, "data": {}}
+_syn_keys_unread = {}
+_syn_store_kind = None
+
+
+def _syn_dpapi(data, protect):
+    """Windows: encrypt or decrypt for the signed-in Windows user only."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Blob(ctypes.Structure):
+        _fields_ = [("size", wintypes.DWORD), ("data", ctypes.c_void_p)]
+    buf = ctypes.create_string_buffer(data, len(data))
+    src, out = Blob(len(data), ctypes.cast(buf, ctypes.c_void_p)), Blob()
+    fn = getattr(ctypes.windll.crypt32, "CryptProtectData" if protect else "CryptUnprotectData")
+    if not fn(ctypes.byref(src), None, None, None, None, 1, ctypes.byref(out)):
+        raise OSError("Windows key protection failed")
+    try:
+        return ctypes.string_at(out.data, out.size)
+    finally:
+        free = ctypes.windll.kernel32.LocalFree
+        free.argtypes, free.restype = [ctypes.c_void_p], ctypes.c_void_p
+        free(out.data)
+
+
+def _syn_secret_tool(action, name, value=None):
+    """Linux: the desktop keyring through secret-tool. The key goes in by stdin, never as an argument."""
+    import subprocess
+    cmd = ["secret-tool", action] + (["--label", f"pythonOScmd {name}"] if action == "store" else [])
+    r = subprocess.run(cmd + ["application", "pythonOScmd", "key", name], input=value, text=True,
+                       capture_output=True, timeout=20)
+    if r.returncode != 0:
+        raise OSError("keyring not available")
+    return r.stdout
+
+
+def _syn_store():
+    """'windows', 'keyring' or 'file'. Checked once with a real write and read."""
+    global _syn_store_kind
+    if _syn_store_kind is None:
+        _syn_store_kind = "file"
+        try:
+            if os.name == "nt":
+                if _syn_dpapi(_syn_dpapi(b"probe", True), False) == b"probe":
+                    _syn_store_kind = "windows"
+            elif shutil.which("secret-tool") and os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
+                _syn_secret_tool("store", "probe", "probe")
+                if _syn_secret_tool("lookup", "probe") == "probe":
+                    _syn_store_kind = "keyring"
+                _syn_secret_tool("clear", "probe")
+        except Exception:
+            pass
+    return _syn_store_kind
+
+
+def _syn_store_text():
+    return {"windows": "Saved encrypted for your Windows account.",
+            "keyring": "Saved in your desktop keyring.",
+            "file": f"Saved in {_SYN_KEYS_FILE} as plain text readable by your account "
+                    "(no system key storage found)."}[_syn_store()]
+
+
+def _syn_load_keys():
+    """Every saved key as plain values. Plain-text keys from older versions are moved to key storage."""
+    import base64
+    try:
+        st = os.stat(_SYN_KEYS_FILE)
+        stamp = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        _syn_keys_cache.update(stamp=None, data={})
+        return {}
+    if _syn_keys_cache["stamp"] == stamp:
+        return dict(_syn_keys_cache["data"])
+    raw = _syn_read_json(_SYN_KEYS_FILE, {})
+    out = {k: v for k, v in raw.items() if not k.startswith("_")}
+    plain = [k for k in out if k != "home"]
+    _syn_keys_unread.clear()
+    for name, value in (raw.get("_windows") or {}).items():
+        try:
+            out[name] = _syn_dpapi(base64.b64decode(value), False).decode("utf-8")
+        except Exception:
+            _syn_keys_unread[name] = ("_windows", value)
+    for name in raw.get("_keyring") or []:
+        try:
+            out[name] = _syn_secret_tool("lookup", name)
+        except Exception:
+            _syn_keys_unread[name] = ("_keyring", name)
+    _syn_keys_cache.update(stamp=stamp, data=dict(out))
+    if plain and _syn_store() != "file":
+        _syn_save_keys(out)
+    return out
+
+
+def _syn_save_keys(saved):
+    import base64
+    before = _syn_read_json(_SYN_KEYS_FILE, {})
+    data, kind = {}, _syn_store()
+    for name, value in saved.items():
+        if name == "home":
+            data[name] = value
+            continue
+        try:
+            if kind == "windows":
+                enc = _syn_dpapi(str(value).encode("utf-8"), True)
+                if _syn_dpapi(enc, False).decode("utf-8") != value:
+                    raise OSError
+                data.setdefault("_windows", {})[name] = base64.b64encode(enc).decode()
+                continue
+            if kind == "keyring":
+                _syn_secret_tool("store", name, value)
+                if _syn_secret_tool("lookup", name) != value:
+                    raise OSError
+                data.setdefault("_keyring", []).append(name)
+                continue
+        except Exception:
+            pass
+        data[name] = value                  # key storage failed: keep the key rather than lose it
+    for name, (where, value) in _syn_keys_unread.items():
+        if name not in saved:               # could not be read just now: do not throw it away
+            if where == "_windows":
+                data.setdefault(where, {})[name] = value
+            else:
+                data.setdefault(where, []).append(name)
+    ok = _syn_write_json(_SYN_KEYS_FILE, data, private=True)
+    if ok:
+        for name in before.get("_keyring") or []:
+            if name not in data.get("_keyring", []):
+                try:
+                    _syn_secret_tool("clear", name)
+                except Exception:
+                    pass
+    _syn_keys_cache["stamp"] = None
+    return ok
+
+
+# --------------------------------------------------------------- timeline ----
+def _syn_timeline_add(kind, text):
+    with _syn_file_lock:
+        rows = _syn_read_json(_SYN_TIMELINE_FILE, [])
+        rows.append([round(time.time()), kind, str(text)[:200]])
+        _syn_write_json(_SYN_TIMELINE_FILE, rows[-1000:])
+
+
+def _syn_iso_ts(value):
+    try:
+        return datetime.fromisoformat(value).timestamp()
+    except Exception:
+        return None
+
+
+def _syn_timeline_events():
+    """(time, kind, text, file) from alerts, routines, the task queue and saved reports."""
+    ev = [(r[0], r[1], r[2], None) for r in _syn_read_json(_SYN_TIMELINE_FILE, []) if isinstance(r, list) and len(r) == 3]
+    state = _ai_cns_load_state()
+    for task in state.get("history", []):
+        ts = _syn_iso_ts(task.get("completed_at"))
+        if ts:
+            ev.append((ts, "task", f"{_syn_task_title(task)}: {task.get('status')}", None))
+    for task in state.get("queue", []):
+        ts = _syn_iso_ts(task.get("queued_at"))
+        if ts:
+            ev.append((ts, "queued", f"{_syn_task_title(task)} (waiting)", None))
+    for root, dirs, files in os.walk(LOG_DIR):
+        for n in files:
+            path = os.path.join(root, n)
+            try:
+                ev.append((os.path.getmtime(path), "report", os.path.relpath(path, LOG_DIR), path))
+            except OSError:
+                pass
+    return sorted(ev, key=lambda e: e[0])
+
+
+def _syn_day_events(day):
+    return [e for e in _syn_timeline_events() if datetime.fromtimestamp(e[0]).date() == day]
+
+
+def _syn_day_text(day):
+    ev = _syn_day_events(day)
+    if not ev:
+        return f"{day:%a %d %b}: nothing recorded."
+    return f"{day:%a %d %b}:\n" + "\n".join(f"  {datetime.fromtimestamp(t):%H:%M} {k:<8} {x}" for t, k, x, _f in ev[-25:])
+
+
+def _syn_screen_timeline():
+    now = datetime.now()
+    year, month = now.year, now.month
+    while True:
+        _clear_screen()
+        print_header("🗓️ TIMELINE", extra_info="| alerts, routines, tasks and reports by day")
+        counts = {}
+        for t, *_ in _syn_timeline_events():
+            d = datetime.fromtimestamp(t)
+            if (d.year, d.month) == (year, month):
+                counts[d.day] = counts.get(d.day, 0) + 1
+        print(f"\n  {calendar.month_name[month]} {year}\n   Mo     Tu     We     Th     Fr     Sa     Su")
+        for week in calendar.Calendar(0).monthdayscalendar(year, month):
+            print(" " + "".join("       " if not d else f"{d:>3}{'*' + str(min(counts[d], 99)) if d in counts else '':<4}"
+                                for d in week))
+        print("\n  *n = number of things recorded that day")
+        c = _syn_ask("\nDay number, [<] [>] month, or [0] Back:")
+        if c in ("0", ""):
+            return
+        if c in ("<", ">"):
+            month += 1 if c == ">" else -1
+            year, month = year + (month - 1) // 12, (month - 1) % 12 + 1
+            continue
+        try:
+            day = datetime(year, month, int(c)).date()
+        except (ValueError, OverflowError):
+            continue
+        ev = _syn_day_events(day)[-40:]
+        print(f"\n{BOLD}{day:%A %d %B %Y}{RESET}" + ("" if ev else "\n  Nothing recorded."))
+        for i, (t, kind, text, path) in enumerate(ev, 1):
+            print(f"  [{i:>2}] {datetime.fromtimestamp(t):%H:%M} {kind:<8} {text}")
+        n = _syn_ask("\nNumber of a report to read, or Enter:") if ev else _syn_ask("Press Enter.")
+        if ev and n.isdigit() and 1 <= int(n) <= len(ev) and ev[int(n) - 1][3]:
+            try:
+                with open(ev[int(n) - 1][3], "r", encoding="utf-8", errors="replace") as f:
+                    print("\n" + _ai_clean(f.read(6000)))
+            except OSError as e:
+                print(f"Could not open it: {e}")
+            _syn_pause()
+
+
+# ------------------------------------------------------ longer-term trends ----
+class SynergyDaily:
+    """Hourly averages per day, kept for 60 days, so patterns across days can be seen."""
+    KEYS = ("cpu", "mem", "disk", "load")
+    PARTS = (("at night", 0, 6), ("in the morning", 6, 12), ("in the afternoon", 12, 18), ("in the evening", 18, 24))
+
+    def __init__(self):
+        self.days = _syn_read_json(_SYN_DAILY_FILE, {})
+        self._last, self._saved = 0, time.time()
+
+    def add(self, ctx, now=None):
+        now = time.time() if now is None else now
+        if now - self._last < 30:
+            return
+        self._last = now
+        d = datetime.fromtimestamp(now)
+        vals = [_SYN_METRICS[k][1](ctx) for k in self.KEYS]
+        if any(v is None for v in vals):
+            return
+        cell = self.days.setdefault(f"{d:%Y-%m-%d}", {}).setdefault(str(d.hour), [0] + [0.0] * len(vals))
+        cell[0] += 1
+        for i, v in enumerate(vals, 1):
+            cell[i] = round(cell[i] + (v - cell[i]) / cell[0], 3)
+        for old in sorted(self.days)[:-60]:
+            del self.days[old]
+        if now - self._saved >= 120:
+            self._saved = now
+            _syn_write_json(_SYN_DAILY_FILE, self.days)
+
+    def _mean(self, day, col, start, end):
+        cells = [c for h, c in self.days.get(day, {}).items() if start <= int(h) < end]
+        n = sum(c[0] for c in cells)
+        return sum(c[0] * c[col] for c in cells) / n if n else None
+
+    def patterns(self):
+        """Plain sentences, only for things that repeat on at least three days."""
+        out = []
+        for col, label in ((1, "CPU use"), (2, "Memory use"), (4, "The load score")):
+            for part, a, b in self.PARTS:
+                pairs = []
+                for day in self.days:
+                    inside = self._mean(day, col, a, b)
+                    rest = [x for x in (self._mean(day, col, 0, a), self._mean(day, col, b, 24)) if x is not None]
+                    if inside is not None and rest:
+                        pairs.append((inside, sum(rest) / len(rest)))
+                higher = [p for p in pairs if p[0] - p[1] >= 10]
+                if len(pairs) >= 3 and len(higher) >= 0.7 * len(pairs):
+                    x, y = (sum(p[i] for p in pairs) / len(pairs) for i in (0, 1))
+                    out.append(f"{label} is usually higher {part}: about {x:.0f} against {y:.0f} at other times "
+                               f"({len(higher)} of {len(pairs)} days).")
+        pts = [(datetime.strptime(d, "%Y-%m-%d").toordinal(), self._mean(d, 3, 0, 24)) for d in sorted(self.days)]
+        pts = [p for p in pts if p[1] is not None]
+        if len(pts) >= 3:
+            mx, my = sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts)
+            slope = sum((x - mx) * (y - my) for x, y in pts) / sum((x - mx) ** 2 for x, _y in pts)
+            left = 100 - pts[-1][1]
+            if slope >= 0.05 and left / slope < 365:
+                out.append(f"The disk is filling by about {slope:.1f}% a day; at that pace it is full in "
+                           f"roughly {left / slope:.0f} days.")
+        return out
+
+
+SYNERGY_DAILY = SynergyDaily()
+
+
+def _syn_explain_trends():
+    SYNERGY.sample()
+    lines = []
+    for key, label in (("cpu", "CPU"), ("mem", "Memory"), ("load", "Load score")):
+        vals = [v for v in SYNERGY_HISTORY.series(key, 3600) if v is not None]
+        if len(vals) < 6:
+            continue
+        n = len(vals) // 3
+        first, last = sum(vals[:n]) / n, sum(vals[-n:]) / n
+        move = "rising" if last - first >= 8 else "falling" if first - last >= 8 else "steady"
+        lines.append(f"{label}: {move} in the last hour (average {sum(vals) / len(vals):.0f}, now about {last:.0f}).")
+    if not lines:
+        lines.append("Not enough readings from the last hour yet. They build up while the program runs.")
+    pats = SYNERGY_DAILY.patterns()
+    if pats:
+        lines += pats
+    else:
+        days = len(SYNERGY_DAILY.days)
+        lines.append(f"Across days: no repeating pattern found ({days} day{'s' if days != 1 else ''} recorded"
+                     + (", at least 3 are needed)." if days < 3 else ")."))
+    return "\n".join(lines)
+
+
+# --------------------------------------------- built-in modules, on demand ----
+def _syn_module(name):
+    """A module that ships inside this file, loaded once when it is first needed."""
+    key = f"{name}_builtin"
+    if key not in sys.modules:
+        mod = _ai_types.ModuleType(key)
+        sys.modules[key] = mod
+        try:
+            exec(compile(globals()["EMBEDDED_" + name.upper()], key, "exec"), mod.__dict__)
+        except BaseException:
+            del sys.modules[key]
+            raise
+    return sys.modules[key]
+
+
+def _syn_screen_gauges():
+    viz, dash = _syn_module("visualization_engine"), _syn_module("unified_dashboard")
+    while True:
+        c = SYNERGY.sample()
+        _clear_screen()
+        print_header("🎛️ LIVE GAUGES", extra_info="| this computer, right now")
+        agg = dash.MetricsAggregator()
+        for label, key, warn, crit in (("CPU %", "cpu", 70, 90), ("Memory %", "mem", 80, 92), ("Disk used %", "disk", 85, 95),
+                                       ("Temperature C", "temp_c", 75, 90)):
+            v = c.get(key)
+            if v is None:
+                print(f"\n[{label}] {NA}")
+                continue
+            g = viz.GaugeChart(label)
+            g.set_value(v)
+            print("\n" + g.render())
+            agg.add_metric(label, v, "", warn, crit)
+        s = agg.get_summary()
+        print(f"\nHealth score {s['health_score']:.0f}/100: {s['healthy']} fine, {s['warning']} warning, {s['critical']} critical")
+        if _syn_ask("\n[Enter] Refresh  [0] Back:") == "0":
+            return
+
+
+def _syn_folder_report(path):
+    """Size, contents and a sorting suggestion for one folder. Changes nothing."""
+    path = os.path.abspath(os.path.expanduser(path))
+    if not os.path.isdir(path):
+        return f"Not a folder: {path}"
+    total = files = 0
+    for root, _dirs, names in os.walk(path):
+        for n in names:
+            try:
+                total += os.path.getsize(os.path.join(root, n))
+                files += 1
+            except OSError:
+                pass
+    out = [f"Folder: {path}", f"{files} files, {total / 1048576:,.1f} MB"]
+    engine = _syn_module("media_ai").MediaAIEngine()
+    items = engine.scan_media_directory(path, True)
+    out.append(f"\nMedia files: {len(items)}")
+    for group, members in engine.suggest_organization(items).items():
+        size = sum(getattr(i, "size_mb", 0) or 0 for i in members)
+        out.append(f"  {group}: {len(members)} file(s), {size:,.1f} MB (could go in a '{group}' folder)")
+        out += [f"     {m.filename}" for m in sorted(members, key=lambda m: -(m.size_mb or 0))[:5]]
+    explorer = _syn_module("file_explorer").FileExplorer(path)
+    folders = sorted(str(e["name"]) for e in explorer.list_directory(path) if e.get("is_dir"))
+    if folders:
+        out.append("\nFolders inside: " + ", ".join(folders[:20]) + (" ..." if len(folders) > 20 else ""))
+    return "\n".join(out)
+
+
+def _syn_screen_folder():
+    _clear_screen()
+    print_header("🗂️ FOLDER CHECK", extra_info="| looks only, moves nothing")
+    path = _syn_ask("\nFolder to check [current folder]:") or "."
+    print("Checking...")
+    try:
+        text = _syn_folder_report(path)
+    except KeyboardInterrupt:
+        text = "Stopped."
+    print("\n" + text)
+    if text.startswith("Folder:"):
+        _syn_save_text("media", "Folder_Check", text)
+    _syn_pause()
+
+
+def _syn_screen_shapes():
+    import math
+    viewer = _syn_module("textual_3d_viewer")
+    _clear_screen()
+    print_header("🧊 3D SHAPES")
+    c = _syn_ask("\n[1] Cube  [2] Pyramid  [3] Sphere  [0] Back:")
+    shape = {"1": "cube", "2": "pyramid", "3": "sphere"}.get(c)
+    if not shape:
+        return
+    try:
+        for i in range(150):
+            frame = viewer.get_ascii_model(shape, i * math.pi / 60, i * math.pi / 45, 0.0, 60, 22)
+            _clear_screen()
+            print(f"{frame}\n  Ctrl+C to stop")
+            time.sleep(0.08)
+    except KeyboardInterrupt:
+        pass
+    _syn_pause()
+
+
+_SYN_MODULE_USE = {
+    "Live Gauges": ("visualization_engine", "unified_dashboard"), "Folder Check": ("media_ai", "file_explorer"),
+    "3D Shapes": ("textual_3d_viewer",), "Module Map": ("dependency_visualizer",),
+    "Calculators and AI Console": ("pyai", "ai_assistant"),
+    "AI Console scripts": ("cache_engine", "event_stream", "media_ai", "file_explorer", "plugin_system", "logger_system"),
+}
+
+
+def _syn_module_list():
+    import ast
+    rows, used = [], {m for mods in _SYN_MODULE_USE.values() for m in mods}
+    for var in sorted(k for k in globals() if k.startswith("EMBEDDED_") and isinstance(globals()[k], str)):
+        name = var[9:].lower()
+        if name.startswith(("launcher", "recovery")):
+            continue
+        try:
+            tree = ast.parse(globals()[var])
+            doc = [x for x in (ast.get_docstring(tree) or "").splitlines() if x.strip("=- ")]
+            rows.append((name, "in use" if name in used else "stored", (doc or [""])[0].strip()[:70]))
+        except SyntaxError as e:
+            rows.append((name, "broken", f"syntax error on line {e.lineno}"))
+    return rows
+
+
+def _syn_screen_modules():
+    _clear_screen()
+    print_header("🧩 MODULE MAP", extra_info="| modules that ship inside this program")
+    rows = _syn_module_list()
+    for name, state, doc in rows:
+        print(f"  {name:<28}{state:<8} {doc}")
+    print("\n  'in use' = loaded by the screens below. 'stored' = saved to disk, not loaded by them.\n")
+    reg = {"core_modules": {n: {"dependencies": [], "type": "module"} for n, _s, _d in rows},
+           "extended_modules": {k: {"dependencies": list(v), "type": "screen"} for k, v in _SYN_MODULE_USE.items()}}
+    vis = _syn_module("dependency_visualizer").DependencyVisualizer(reg)
+    for screen in _SYN_MODULE_USE:
+        print(vis.get_dependency_tree(screen))
+    _syn_pause()
+
+
+# ------------------------------------------------------------- translator ----
+def _syn_translate(text, target, source="en"):
+    """(translation, who did it). Uses the chosen language model, otherwise the free MyMemory service."""
+    cfg = _ai_config()
+    who = cfg["provider"]
+    if who and cfg["models"].get(who):
+        try:
+            prompt = (f"Translate the text between the lines into the language '{target}'. "
+                      f"Reply with the translation only.\n---\n{text}\n---")
+            return _ai_chat(who, cfg, [], prompt, tools=False), _AI_PROVIDERS[who]
+        except SynergyFeedError as e:
+            print(f"  {_AI_PROVIDERS[who]} did not answer ({e}). Trying MyMemory.")
+    if len(text.encode("utf-8")) > 500:
+        raise SynergyFeedError("MyMemory takes up to 500 bytes at a time; use a shorter text or choose a model with /model")
+    data = _syn_http("https://api.mymemory.translated.net/get", {"q": text, "langpair": f"{source}|{target}"})
+    out = (data.get("responseData") or {}).get("translatedText")
+    if str(data.get("responseStatus")) != "200" or not out:
+        raise SynergyFeedError(str(data.get("responseDetails") or "no translation came back")[:150])
+    return out, "MyMemory"
+
+
+def _syn_screen_translate():
+    _clear_screen()
+    print_header("🌍 TRANSLATOR")
+    cfg = _ai_config()
+    print("\n  Your text is sent to " + (_AI_PROVIDERS[cfg["provider"]] if cfg["provider"] else "mymemory.translated.net (free, daily limit)")
+          + ". Do not enter private text.")
+    text = _syn_ask("\nText, or Enter to go back:")
+    if not text:
+        return
+    source = _syn_ask("From which language? Two letters [en]:").lower() or "en"
+    target = _syn_ask("Into which language? (es, fr, de, ja ...):").lower()
+    if _ai_re.fullmatch(r"[a-z]{2}(-[a-z]{2})?", source) and _ai_re.fullmatch(r"[a-z]{2}(-[a-z]{2})?", target):
+        try:
+            out, who = _syn_translate(text, target, source)
+            print(f"\n{_ai_clean(out)}\n\n  ({who})")
+        except SynergyFeedError as e:
+            print(f"\n⚠️  Not translated: {e}")
+    else:
+        print("Please use language codes such as en or es.")
+    _syn_pause()
+
+
+# ------------------------------------------- checklist -> fix-it plan ----
+def _syn_real_threats():
+    try:
+        return [t for t in defence_ai.threat_log if t.get("type") in _SYN_REAL_THREATS]
+    except Exception:
+        return []
+
+
+def _syn_findings():
+    """Everything the program already knows that may need fixing: {severity, title, fix}."""
+    out, seen = [], set()
+
+    def add(sev, title, fix):
+        if title not in seen:
+            seen.add(title)
+            out.append({"severity": sev, "title": title, "fix": fix})
+    c = SYNERGY.sample()
+    for p in (c.get("ports") or {}).get("exposed", []):
+        if p in _SYN_RISKY_PORTS:
+            add("HIGH", f"{_SYN_RISKY_PORTS[p]} (port {p}) is open to the network", "Turn the service off or block the port in the firewall.")
+    for t in _syn_real_threats():
+        add(t.get("severity", "MEDIUM"), str(t.get("description")), str(t.get("ai_response", "")).replace("[AI] ", ""))
+    if c.get("failed_attempts", 0) >= 5:
+        add("MEDIUM", f"{c['failed_attempts']} failed attempts in the audit log", "Check the Security Audit menu for what failed.")
+    if c.get("disk", 0) > 90:
+        add("MEDIUM", f"The disk is {c['disk']:.0f}% full", "Free some space; updates and logs can fail on a full disk.")
+    for name, saved in _syn_read_json(_SYN_CHECKLIST_FILE, {}).items():
+        for item, ans in (saved.get("answers") or {}).items():
+            if ans == "n":
+                add("MEDIUM", f"{name}: {item} is not in place", "Decide who handles it and when; answer the checklist again afterwards.")
+    return out
+
+
+def _syn_fix_plan():
+    found = _syn_findings()
+    if not found:
+        return "Fix-it plan: nothing found that needs fixing."
+    plan = _pt_generate_remediation_plan(found)
+    out = [f"Fix-it plan: {len(found)} item{'s' if len(found) != 1 else ''}"]
+    for key, label in (("immediate", "Now"), ("short_term", "Next"), ("long_term", "Soon"), ("ongoing", "Keep an eye on")):
+        for f in plan[key]:
+            out.append(f"  {label}: [{f['severity']}] {f['title']}\n      {_pt_severity_calculator(f['severity'])['response']}. {f['fix']}")
+    return "\n".join(out)
+
+
+def _syn_screen_fixit():
+    _clear_screen()
+    print_header("🧰 FIX-IT PLAN", extra_info="| from open ports, Defence AI, audit log and checklists")
+    text = _syn_fix_plan()
+    print("\n" + text)
+    if "nothing found" in text:
+        print("  Run a Security Sweep (SY, then S) or a checklist first to feed it.")
+    else:
+        _syn_save_text("security", "Fix_It_Plan", text)
+    _syn_pause()
+
+
+def _syn_screen_checklist():
+    names = ["OWASP_TOP_10", "NIST", "ISO27001", "PCI-DSS"]
+    while True:
+        saved = _syn_read_json(_SYN_CHECKLIST_FILE, {})
+        _clear_screen()
+        print_header("✅ SECURITY CHECKLIST", extra_info="| a self-check, not a certification")
+        for i, n in enumerate(names, 1):
+            a = saved.get(n, {}).get("answers", {})
+            print(f"  [{i}] {n:<14} " + (f"{list(a.values()).count('y')} of {len(a)} in place, checked {saved[n].get('date')}" if a else "not done"))
+        c = _syn_ask("\nNumber, [F] Fix-it plan, or [0] Back:").upper()
+        if c == "F":
+            _syn_screen_fixit()
+            continue
+        if not (c.isdigit() and 1 <= int(c) <= len(names)):
+            return
+        name, answers = names[int(c) - 1], {}
+        print("\n  Is this handled for the systems you look after? y, n, or Enter to skip.")
+        for item in _pt_compliance_checker(name):
+            a = _syn_ask(f"  {item}?").lower()[:1]
+            if a in ("y", "n"):
+                answers[item] = a
+        if answers:
+            saved[name] = {"date": f"{datetime.now():%Y-%m-%d}", "answers": answers}
+            _syn_write_json(_SYN_CHECKLIST_FILE, saved)
+            _syn_timeline_add("checklist", f"{name}: {list(answers.values()).count('n')} gaps")
+
+
+def _syn_screen_guides():
+    guides = [("Testing frameworks", _pt_show_frameworks_guide), ("Vulnerability types", _pt_show_vulnerability_types),
+              ("Methodology", _pt_show_methodology_guide), ("Tool comparison", _pt_show_tool_comparison),
+              ("This system's profile", _pt_show_system_profile)]
+    while True:
+        _clear_screen()
+        print_header("📚 SECURITY REFERENCE GUIDES")
+        for i, (t, _f) in enumerate(guides, 1):
+            print(f"  [{i}] {t}")
+        c = _syn_ask("\nNumber, or [0] Back:")
+        if not (c.isdigit() and 1 <= int(c) <= len(guides)):
+            return
+        _clear_screen()
+        guides[int(c) - 1][1]()
+        _syn_pause()
+
+
+# --------------------------------------------------------------- routines ----
+def _syn_weather_text():
+    w = weather_snapshot() or {}
+    return (f"Weather: {w.get('temp')} in {w.get('city')}, humidity {w.get('humidity')}, wind {w.get('wind')}"
+            if w.get("ok") else "Weather: not available (offline or not loaded yet).")
+
+
+_SYN_STEPS = {
+    "weather": ("Weather", lambda: _syn_weather_text()),
+    "status": ("Computer status", lambda: _ai_status_text()),
+    "attention": ("What needs attention", lambda: _ai_attention()),
+    "trends": ("Trends explained", lambda: _syn_explain_trends()),
+    "fixit": ("Fix-it plan", lambda: _syn_fix_plan()),
+    "today": ("Today's timeline", lambda: _syn_day_text(datetime.now().date())),
+}
+_SYN_BUILTIN_ROUTINES = {
+    "Morning check": ["weather", "status", "attention", "report"],
+    "Evening wrap-up": ["today", "trends", "attention", "report"],
+    "Security check": ["fixit", "attention", "report"],
+}
+
+
+def _syn_routines():
+    mine = {k: [s for s in v if _syn_step_title(s)] for k, v in _syn_read_json(_SYN_ROUTINES_FILE, {}).items()
+            if isinstance(v, list)}
+    return {**_SYN_BUILTIN_ROUTINES, **mine}
+
+
+def _syn_step_title(step):
+    if step == "report":
+        return "Save the results as a report"
+    if step in _SYN_STEPS:
+        return _SYN_STEPS[step][0]
+    if str(step).startswith("feature:"):
+        op = step[8:]
+        return next((f"Open {t}" for o, t in _ai_features("", limit=10_000) if o == op), None)
+    return None
+
+
+def _syn_run_routine(name, ask=True):
+    steps = _syn_routines().get(name)
+    if not steps:
+        return f"No routine called '{name}'."
+    if ask:
+        print(f"\n{BOLD}{name}{RESET}")
+        for i, s in enumerate(steps, 1):
+            print(f"  {i}. {_syn_step_title(s)}")
+        if _syn_ask("Run it? (y/N):").lower() != "y":
+            return f"'{name}' was not run."
+    results = []
+    for s in steps:
+        if s in _SYN_STEPS:
+            title, fn = _SYN_STEPS[s]
+            try:
+                text = fn()
+            except Exception as e:
+                text = f"could not finish: {type(e).__name__}"
+            print(f"\n{BOLD}{title}{RESET}\n{text}")
+            results.append(f"{title}\n{text}")
+        elif s.startswith("feature:"):
+            results.append(_ai_open_feature(s[8:]))
+    if "report" in steps:
+        print()
+        _syn_save_text("ai", "Routine_" + _ai_re.sub(r"\W+", "_", name), "\n\n".join(results), ask=False)
+    _syn_timeline_add("routine", name)
+    return f"'{name}' finished."
+
+
+def _syn_screen_routines():
+    while True:
+        _clear_screen()
+        print_header("🔁 ROUTINES", extra_info="| several features in one go")
+        rts = _syn_routines()
+        names = list(rts)
+        for i, n in enumerate(names, 1):
+            print(f"  [{i}] {n}: " + ", ".join(_syn_step_title(s) for s in rts[n]))
+        c = _syn_ask("\nNumber to run, [N] New, [D] Delete, [Q] Queue for later, [0] Back:").upper()
+        if c in ("0", ""):
+            return
+        if c == "N":
+            name = _syn_ask("Name:")[:40]
+            if not name or name in _SYN_BUILTIN_ROUTINES:
+                continue
+            keys, steps = list(_SYN_STEPS) + ["report"], []
+            for i, k in enumerate(keys, 1):
+                print(f"  [{i}] {_syn_step_title(k)}")
+            while True:
+                s = _syn_ask("Add a step: number, or words to find a feature, or Enter when done:")
+                if not s:
+                    break
+                if s.isdigit() and 1 <= int(s) <= len(keys):
+                    steps.append(keys[int(s) - 1])
+                else:
+                    hit = _ai_features(s, limit=1)
+                    if not hit:
+                        print("  Nothing found.")
+                        continue
+                    steps.append("feature:" + hit[0][0])
+                print(f"  Added: {_syn_step_title(steps[-1])}")
+            if steps:
+                mine = _syn_read_json(_SYN_ROUTINES_FILE, {})
+                mine[name] = steps
+                _syn_write_json(_SYN_ROUTINES_FILE, mine)
+        elif c in ("D", "Q"):
+            n = _syn_ask("Routine number:")
+            if n.isdigit() and 1 <= int(n) <= len(names):
+                name = names[int(n) - 1]
+                if c == "Q":
+                    print(_syn_queue("routine:" + name))
+                    _syn_pause()
+                elif name in _SYN_BUILTIN_ROUTINES:
+                    _syn_ask("That one is built in. Press Enter.")
+                else:
+                    mine = _syn_read_json(_SYN_ROUTINES_FILE, {})
+                    mine.pop(name, None)
+                    _syn_write_json(_SYN_ROUTINES_FILE, mine)
+        elif c.isdigit() and 1 <= int(c) <= len(names):
+            print("\n" + _syn_run_routine(names[int(c) - 1]))
+            _syn_pause()
+
+
+# ------------------------------------------------------- queue and alerts ----
+def _syn_target_title(target):
+    """Name of something that may be queued: a feature the assistant may open, or 'routine:Name'."""
+    if str(target).startswith("routine:"):
+        return target[8:] if target[8:] in _syn_routines() else None
+    return next((t for o, t in _ai_features("", limit=10_000) if o == target), None)
+
+
+def _syn_task_title(task):
+    if task.get("label") == "feature":
+        op = (task.get("payload") or {}).get("operation", "?")
+        return _syn_target_title(op) or str(op)
+    return str(task.get("label"))
+
+
+def _syn_queue(target):
+    title = _syn_target_title(target)
+    if not title:
+        return "That cannot be queued."
+    with _syn_file_lock:
+        for task in _ai_cns_load_state().get("queue", []):
+            if task.get("label") == "feature" and (task.get("payload") or {}).get("operation") == target:
+                return f"'{title}' is already in the queue."
+        _ai_cns_queue_task("feature", {"operation": target})
+    return f"Added '{title}' to the AI task queue. It opens when you run the queue (AI console: /queue)."
+
+
+def _syn_run_queued(task):
+    """Asks first. Returns 'done', 'dropped' or 'queued' (kept for later)."""
+    op = (task.get("payload") or {}).get("operation")
+    title = _syn_target_title(op)
+    if not title:
+        raise ValueError("that feature cannot be run from the queue")
+    a = _syn_ask(f"\n▶ '{title}' is waiting. Open it now? (y = open, d = drop, Enter = keep):").lower()
+    if a == "d":
+        return "dropped"
+    if a != "y":
+        return "queued"
+    with _syn_file_lock:                    # off the list before it starts, so it does not report itself as waiting
+        state = _ai_cns_load_state()
+        state["queue"] = [t for t in state["queue"] if t.get("queued_at") != task.get("queued_at")]
+        _ai_cns_save_state(state)
+    if op.startswith("routine:"):
+        print(_syn_run_routine(op[8:], ask=False))
+    else:
+        cat, fn, _t, _k = SYNERGY.launch_table()[op]
+        safe_run(cat, op, fn)
+    return "done"
+
+
+def _syn_pick_target():
+    q = _syn_ask("Which feature or routine? Type some words:")
+    hits = [("routine:" + n, n + " (routine)") for n in _syn_routines() if q.lower() in n.lower()] if q else []
+    hits += _ai_features(q, limit=8) if q else []
+    for i, (_o, t) in enumerate(hits, 1):
+        print(f"  [{i}] {t}")
+    return hits[int(_syn_ask("Number:")) - 1][0]
+
+
+# ------------------------------------------------- calculators: plot, ans ----
+_ai_last = {}
+
+
+def _ai_number(key, values):
+    v = {p[0]: float(values[p[0]] if values.get(p[0]) is not None else p[3]) for p in _AI_CALCS[key][2]}
+    return float(_AI_CALCS[key][5](_ai_brain(), v))
+
+
+def _ai_remember(key, values):
+    try:
+        _ai_last.update(key=key, values=dict(values), result=_ai_number(key, values))
+    except Exception:
+        pass
+
+
+def _ai_plot(key, values, name, lo=None, hi=None, width=60, height=14):
+    """Text graph of a calculator's result while one input changes."""
+    spec = _AI_CALCS[key]
+    label, unit = next((p[1], p[2]) for p in spec[2] if p[0] == name)
+    base = float(values.get(name) or 0)
+    if lo is None:
+        lo, hi = (0.0, base * 2) if base > 0 else (base * 2, 0.0) if base < 0 else (0.0, 10.0)
+    xs = [lo + (hi - lo) * i / (width - 1) for i in range(width)]
+    ys = []
+    for x in xs:
+        try:
+            _ai_calculate(key, dict(values, **{name: x}))      # same input checks as a normal answer
+            y = _ai_number(key, dict(values, **{name: x}))
+            ys.append(y if y == y and abs(y) < 1e300 else None)
+        except Exception:
+            ys.append(None)
+    real = [y for y in ys if y is not None]
+    if not real:
+        return "No values to plot in that range."
+    top, low = max(real), min(real)
+    grid = [[" "] * width for _ in range(height)]
+    for i, y in enumerate(ys):
+        if y is not None:
+            grid[height - 1 - (int((y - low) / (top - low) * (height - 1) + 0.5) if top > low else height // 2)][i] = "•"
+    out = [f"{spec[0]} against {label}{' (' + unit + ')' if unit else ''}"]
+    for r, row in enumerate(grid):
+        tag = f"{top:.4g}" if r == 0 else f"{low:.4g}" if r == height - 1 else ""
+        out.append(f"{tag:>10} │" + "".join(row))
+    out.append(" " * 11 + "└" + "─" * width)
+    out.append(" " * 12 + f"{lo:<.4g}" + f"{hi:.4g}".rjust(width - len(f"{lo:.4g}")))
+    return "\n".join(out) + (f"\n  result in {spec[3]}" if spec[3] else "")
+
+
+def _ai_plot_last():
+    if not _ai_last:
+        return "Do a calculation first, then type plot."
+    key, params = _ai_last["key"], _AI_CALCS[_ai_last["key"]][2]
+    n = "1"
+    if len(params) > 1:
+        for i, p in enumerate(params, 1):
+            print(f"  [{i}] {p[1]}")
+        n = _syn_ask("Change which input along the graph?")
+    if not (n.isdigit() and 1 <= int(n) <= len(params)):
+        return "Cancelled."
+    name = params[int(n) - 1][0]
+    rng = _syn_ask("From, to (for example 100,2000), or Enter for automatic:")
+    lo = hi = None
+    if rng:
+        try:
+            lo, hi = (float(x) for x in rng.split(","))
+            if not lo < hi:
+                raise ValueError
+        except ValueError:
+            return "That is not a range such as 100,2000."
+    return _ai_plot(key, _ai_last["values"], name, lo, hi)
+
+
+def _ai_after_calc(key, values, text):
+    """After an answer in the calculator menu: plot it or save it."""
+    _ai_remember(key, values)
+    while True:
+        c = _syn_ask("\n[P] Plot  [S] Save  [Enter] Continue:").upper()
+        if c == "P":
+            text += "\n\n" + _ai_plot_last()
+            print("\n" + text.rsplit("\n\n", 1)[1])
+        elif c == "S":
+            _syn_save_text("calculator", _ai_re.sub(r"\W+", "_", _AI_CALCS[key][0]), text, ask=False)
+        else:
+            return
+
+
+# ------------------------------------------------------- smarter console ----
+_ai_retry = False
+
+
+def _ai_more(low, interactive=True):
+    """Phrases added in v26.7. Returns None if none of them match."""
+    if _ai_re.search(r"\b(ans|last (?:answer|result))\b", low) and _ai_last:
+        low = _ai_re.sub(r"\b(ans|(?:the )?last (?:answer|result))\b", f"{_ai_last['result']:.10g}", low)
+        return _ai_offline(low, interactive)
+    key, _phrase = _ai_match_calc(low)
+    if _ai_last and not key and _ai_re.search(r"\d", low) and _ai_re.match(
+            r"(?:(?:and|now|ok|then|so)[, ]+)*(?:what about|how about|what if|now|at|with|for|and|try|if)\b", low):
+        change = _ai_parse_values(low, _ai_last["key"])
+        if change:
+            values = dict(_ai_last["values"], **change)
+            try:
+                answer = _ai_calculate(_ai_last["key"], values)
+            except ValueError as e:
+                return f"Cannot calculate that: {e}."
+            _ai_remember(_ai_last["key"], values)
+            return answer
+    if key:
+        return None
+    if interactive and _ai_re.match(r"/?(plot|graph)( it| that| this)?$", low):
+        return _ai_plot_last()
+    m = _ai_re.match(r"(?:please )?(schedule|queue)\s+(?:the )?(.+)", low)
+    if m:
+        name = next((n for n in _syn_routines() if n.lower() in m.group(2)), None)
+        if name:
+            return _syn_queue("routine:" + name)
+    m = _ai_re.match(r"(?:please )?(?:(?:run|do|start)\s+(?:the |my )?)?(.+?)(?: routine)?$", low)
+    if m and interactive:
+        name = next((n for n in _syn_routines() if n.lower() == m.group(1)), None)
+        if name:
+            return _syn_run_routine(name)
+    if _ai_re.search(r"\btrends?\b", low) and not low.startswith(("open", "schedule", "queue", "search", "find")):
+        return _syn_explain_trends()
+    if _ai_re.search(r"\bfix[- ]?it\b|what should i fix", low) and not low.startswith(("open", "schedule", "queue")):
+        return _syn_fix_plan()
+    m = _ai_re.search(r"what happened (today|yesterday)|\b(timeline)\b", low)
+    if m and not low.startswith(("open", "schedule", "queue")):
+        return _syn_day_text(datetime.fromtimestamp(time.time() - (86400 if m.group(1) == "yesterday" else 0)).date())
+    m = _ai_re.match(r"translate\s+(.+?)\s+(?:in)?to\s+([a-z]+)$", low)
+    if m and interactive:
+        codes = {"spanish": "es", "french": "fr", "german": "de", "italian": "it", "japanese": "ja", "portuguese": "pt",
+                 "chinese": "zh-cn", "korean": "ko", "arabic": "ar", "russian": "ru", "dutch": "nl", "hindi": "hi", "english": "en"}
+        code = codes.get(m.group(2), m.group(2))
+        if not _ai_re.fullmatch(r"[a-z]{2}(-[a-z]{2})?", code):
+            return "Which language? Use a name such as Spanish or a code such as es."
+        if _syn_ask("This sends the text to an online translator. Continue? (y/N):").lower() != "y":
+            return "Not translated."
+        try:
+            out, who = _syn_translate(m.group(1), code)
+            return f"{_ai_clean(out)}\n  ({who}, from English)"
+        except SynergyFeedError as e:
+            return f"Not translated: {e}"
+    return None
+
+
+def _ai_suggest(low, interactive=True):
+    """Close spellings of things the console knows. Asks before using one."""
+    global _ai_retry
+    import difflib
+    if _ai_retry or not interactive:
+        return None
+    if low.startswith("/"):
+        hit = difflib.get_close_matches(low.split()[0], list(_AI_COMMANDS) + ["/model", "/calc", "/queue", "/scripts", "/clear", "/local"], 1, 0.6)
+        return f"Unknown command. Did you mean {hit[0]}?" if hit else "Unknown command. Type help for the list."
+    words, best = low.split(), None
+    known = [p for s in _AI_CALCS.values() for p in s[1]] + [n.lower() for n in _syn_routines()] + [
+        "trends", "weather", "attention", "schedule", "translate", "timeline", "computer slow", "open", "search"]
+    for phrase in known:
+        n = len(phrase.split())
+        for i in range(len(words) - n + 1):
+            part = " ".join(words[i:i + n])
+            r = difflib.SequenceMatcher(None, part, phrase).ratio()
+            if len(part) >= 4 and part != phrase and r >= 0.8 and (best is None or r > best[0]):
+                best = (r, " ".join(words[:i] + [phrase] + words[i + n:]))
+    if best and _syn_ask(f"Did you mean '{best[1]}'? (y/N):").lower() == "y":
+        _ai_retry = True
+        try:
+            return _ai_offline(best[1])
+        finally:
+            _ai_retry = False
+    return None
+
+
+# ----------------------------------------------------------- more tools ----
+def _syn_screen_more():
+    items = [("Live Gauges", _syn_screen_gauges), ("Folder Check", _syn_screen_folder), ("Translator", _syn_screen_translate),
+             ("Fix-it Plan", _syn_screen_fixit), ("Security Checklist", _syn_screen_checklist),
+             ("Calculators and Plots", _syn_screen_calculators), ("Lite Scan (quick snapshot)", _lite_scan),
+             ("3D Shapes", _syn_screen_shapes), ("Module Map", _syn_screen_modules)]
+    while True:
+        _clear_screen()
+        print_header("🧰 MORE TOOLS", extra_info="| parts that were in the program but had no menu")
+        for i, (t, _f) in enumerate(items, 1):
+            print(f"  [{i}] {t}")
+        c = _syn_ask("\nNumber, or [0] Back:")
+        if not (c.isdigit() and 1 <= int(c) <= len(items)):
+            return
+        safe_run("general", items[int(c) - 1][0].split(" (")[0].replace(" ", "_"), items[int(c) - 1][1])
+
+
+_AI_COMMANDS = {
+    "/plot": lambda: print(_ai_plot_last()), "/trends": lambda: print(_syn_explain_trends()),
+    "/routines": _syn_screen_routines, "/fixit": _syn_screen_fixit, "/checklist": _syn_screen_checklist,
+    "/timeline": _syn_screen_timeline, "/more": _syn_screen_more,
+}
+_SYN_EXTRA_FEATURES = {
+    "Live_Gauges": ("general", _syn_screen_gauges, "Live Gauges", None),
+    "Folder_Check": ("general", _syn_screen_folder, "Folder Check", None),
+    "Translator": ("general", _syn_screen_translate, "Translator", None),
+    "Fix-it_Plan": ("general", _syn_screen_fixit, "Fix-it Plan", None),
+    "Security_Checklist": ("general", _syn_screen_checklist, "Security Checklist", None),
+    "Routines": ("general", _syn_screen_routines, "Routines", None),
+    "Timeline": ("general", _syn_screen_timeline, "Timeline", None),
+    "Module_Map": ("general", _syn_screen_modules, "Module Map", None),
+    "3D_Shapes": ("general", _syn_screen_shapes, "3D Shapes", None),
+}
+
+
+def _synergy_install_part4():
+    sample = SYNERGY.sample
+
+    def _sample():
+        c = sample()
+        try:
+            SYNERGY_DAILY.add(c)
+        except Exception:
+            pass
+        return c
+    SYNERGY.sample = _sample
+    SYNERGY._launch_cache = None
+
+
+_synergy_install_part4()
 
 
 if __name__ == "__main__":
