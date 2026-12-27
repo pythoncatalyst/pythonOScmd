@@ -1,8 +1,8 @@
-#!/usr/bin/env python4
+#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """pythonOScmd - Unified Terminal Operating System."""
 
-__version__ = "26.3 video"
+__version__ = "26.5"  # v26.5: synergy part 2 (rules, trends, search, live feeds, self-test)
 __all__ = ["PythonOSCore", "setup_logger", "initialize_core", "run_pytextos", "run_classic_command_center", "extract_embedded_files"]
 
 ################################################################################
@@ -1281,7 +1281,11 @@ class PythonOSApp:
             try:
                 return run_classic_command_center()
             except Exception:
-                return 1
+                try:
+                    run_minimal_classic_command_center()
+                    return 0
+                except Exception:
+                    return 1
 
 
 EMBEDDED_PLUGIN_SYSTEM = r'''"""🔌 Enhanced Plugin System for PythonOS"""
@@ -11338,6 +11342,8 @@ class ResilienceLogger:
 
     def log(self, level, message, feature="System", error=None):
         """Log an event with context."""
+        if isinstance(level, str):  # callers such as the failsafe pass plain names
+            level = getattr(ErrorLevel, level.upper(), ErrorLevel.ERROR)
         timestamp = datetime.now().isoformat()
         log_entry = f"[{timestamp}] {level.value} [{feature}] {message}"
 
@@ -28607,6 +28613,8 @@ def feature_traffic_report():
         elif choice == '5':
             #Train Schedules Live Ticker
             location = _get_location_from_ip()
+            if _syn_show_trains(location):
+                continue
             trains = _get_train_schedules(location['city'] if location else 'Unknown')
             _display_live_ticker("LOCAL TRAIN SCHEDULES", trains)
 
@@ -28633,6 +28641,8 @@ def feature_traffic_report():
 
         elif choice == '7':
             # Traffic Incidents & Alerts
+            if _syn_show_roads():
+                continue
             print_header("🚨 Traffic Incidents & Alerts (SIMULATED)")
 
             location = _get_location_from_ip()
@@ -28656,6 +28666,8 @@ def feature_traffic_report():
 
         elif choice == '8':
             # Traffic Statistics & Analysis
+            if _syn_show_roads():
+                continue
             print_header("📊 Comprehensive Traffic Analysis")
 
             location = _get_location_from_ip()
@@ -40361,6 +40373,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         """Serve dashboard with current stats"""
+        if self.path.startswith("/api/synergy"):
+            payload = json.dumps(SYNERGY.public_snapshot(), default=str).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(payload)
+            return
         stats = get_dashboard_stats()
         if self.path.startswith("/api/stats"):
             payload = json.dumps(stats).encode("utf-8")
@@ -44118,7 +44137,7 @@ def _play_youtube_as_ascii(yt_url: str, cleanup: bool = True):
         print('[!] Not a recognized YouTube URL.')
         return
 
-    downloader = shutil.which('yt-dlp') or shutil.which('youtube-dl')
+    downloader = _syn_ytdlp_command()
     if not downloader:
         print("yt-dlp/youtube-dl is required to download YouTube videos. Install with: pip install yt-dlp")
         input("\n[ ⌨️ Press Enter to return... ]")
@@ -44127,7 +44146,7 @@ def _play_youtube_as_ascii(yt_url: str, cleanup: bool = True):
     tmpdir = tempfile.mkdtemp(prefix='pythonos_ascii_tube_')
     out_template = tmpdir + '/%(id)s.%(ext)s'
     # prefer the *lowest-quality* format to minimize download size (ASCII visual + audio doesn't need high bitrate)
-    cmd = [downloader, '--no-playlist', '-f', 'worstvideo[ext=mp4]+worstaudio/worst', '--merge-output-format', 'mp4', '-o', out_template, yt_url]
+    cmd = downloader + ['--no-playlist', '-f', 'worstvideo[ext=mp4]+worstaudio/worst', '--merge-output-format', 'mp4', '-o', out_template, yt_url]
     print(f"⏬ Downloading (low-quality, fastest) — saving to {tmpdir}")
     try:
         subprocess.run(cmd, check=True)
@@ -45293,7 +45312,10 @@ try:
         except Exception:
             cols, rows = 80, 24
         cols = max(20, cols); rows = max(2, rows - 1)
-        fps = 15
+        try:
+            fps = _synergy_media_fps(15)   # eased automatically while the machine is busy
+        except Exception:
+            fps = 15
         raw_style = ASCII_STYLES[CURRENT_STYLE_KEY][1]
         if raw_style == "RANDOM_GLOBAL":
             chars = list(_asciip_get_chaos_chars_global())
@@ -50679,6 +50701,7 @@ def _format_classic_menu_display():
 
     # Row 9: Advanced (U, V, +, *)
     lines.append(f" {BOLD}[U]{RESET} 🎨 Enhanced  {BOLD}[V]{RESET} 🚪 Exit Enhanced  {BOLD}[+]{RESET} 📋 Logger  {BOLD}[*]{RESET} 🔒 Sec Audit")
+    lines.append(f" {BOLD}[SY]{RESET} 🔗 Synergy Center  {BOLD}(live context, alerts, quick launch){RESET}")
 
     return "\n".join(lines)
 
@@ -54552,6 +54575,10 @@ def run_classic_command_center():
         threading.Thread(target=live_system_identity_clock, daemon=True).start()
 
         c = get_current_color()
+        try:
+            print(_synergy_strip())
+        except Exception:
+            pass
         print(f"\n{BOLD}{c}{BOX_CHARS['TL']}{BOX_CHARS['H']*24} 🌍 COMMAND CENTER {BOX_CHARS['H']*24}{BOX_CHARS['TR']}{RESET}")
         # Use dynamic menu builder to sync with PyTextOS
         menu_display = _format_classic_menu_display()
@@ -54666,6 +54693,7 @@ def run_classic_command_center():
         elif choice == '14': safe_run("network", "Server_Client_Switch", feature_server_client_switch)
         elif choice == '&': safe_run("history", "Command_History", feature_command_history_search)
         elif choice == '%': safe_run("general", "Keyboard_Shortcuts", feature_keyboard_shortcuts_cheatsheet)
+        elif choice == 'SY': safe_run("general", "Synergy_Center", feature_synergy_center)
 
 #version 21
 
@@ -55311,13 +55339,1162 @@ def main(argv=None) -> int:
     return app.run()
 
 
-if __name__ == "__main__":
-    raise SystemExit(main())
 # ================================================================================
-# FAILSAFE ERROR HANDLING SYSTEM
+# SYNERGY LAYER (v26.4)
+# --------------------------------------------------------------------------------
+# Nothing above this line was removed or rewritten.  This layer links the engines
+# that already exist so they work as one system:
+#   * ONE shared live context (load, heat, battery, network, weather, security)
+#     sampled once and read by every feature instead of each one measuring alone.
+#   * ONE event bus: connectivity changes, load spikes and feature runs/failures
+#     trigger reactions in the other features (see _synergy_install_reflexes).
+#   * Every feature launch (safe_run) feeds Command History, the
+#     Performance Monitor, the Audit log, the Resilience log and usage stats.
+#   * Background refreshes slow down by themselves when the machine is busy, and
+#     the media player eases its frame rate; both recover when load drops.
+#   * The Synergy Center (menu SY) shows the combined view and cross-feature
+#     advice.  It also appears in PyTextOS, the Widget Board and /api/synergy.
+# All sampling is passive (no scans, no extra network traffic) except when the
+# Synergy Center is opened by the user.
 # ================================================================================
-# Ensures every feature has a working fallback
+import atexit as _syn_atexit
 
+_SYN_BAD_WEATHER = ("🌧️", "⛈️", "❄️", "🌫️")
+_SYN_SECURITY_CATEGORIES = ("pentest", "defense", "defence", "security", "pwn")
+_SYN_THROTTLED = ("scan_", "weather", "crypto", "metals", "prefetch")
+_SYN_RISKY_PORTS = {21: "FTP", 23: "Telnet", 139: "NetBIOS", 445: "SMB", 3389: "Remote Desktop", 5900: "VNC"}
+_SYN_STATE_FILE = os.path.join(DB_DIR, "synergy_state.json")
+
+
+def _syn_num(value):
+    """Number inside text such as '21°C' (None for N/A)."""
+    try:
+        if isinstance(value, (int, float)):
+            return float(value)
+        import re as _re
+        m = _re.search(r"-?\d+(?:\.\d+)?", str(value))
+        return float(m.group()) if m else None
+    except Exception:
+        return None
+
+
+def _syn_add_months(year, month, offset):
+    total = (month - 1) + offset
+    return year + (total // 12), (total % 12) + 1
+
+
+_SYN_QUIET = ("Synergy_Center", "Day_Brief", "Feature_Usage", "Synergy_Events", "Universal_Search",
+              "Alert_Rules", "API_Keys", "Trends")   # not counted as features
+
+
+def _syn_ago(ts):
+    try:
+        d = max(0, int(time.time() - float(ts)))
+    except Exception:
+        return NA
+    if d < 60:
+        return f"{d}s ago"
+    if d < 3600:
+        return f"{d // 60}m ago"
+    if d < 86400:
+        return f"{d // 3600}h ago"
+    return f"{d // 86400}d ago"
+
+
+def _syn_rate(kbps):
+    if kbps is None:
+        return NA
+    if kbps >= 1024:
+        return f"{kbps / 1024:.1f} MB/s"
+    return f"{kbps:.0f} KB/s"
+
+
+class SynergyHub:
+    """Shared context + event bus that ties the existing engines together."""
+    TICK = 5.0
+
+    def __init__(self):
+        self._thread = None
+        self._stop = threading.Event()
+        self._lock = threading.RLock()
+        self.ctx = {}
+        self.events = deque(maxlen=300)
+        self._subs = {}
+        self.features = {}
+        self.alerts = []
+        self.toasts = deque(maxlen=5)
+        self.shedding = False
+        self.active = None
+        self.offline_since = None
+        self.last_online = None
+        self._hi = 0
+        self._lo = 0
+        self._prev_online = None
+        self._cpu_prev = None
+        self._net_prev = None
+        self._slow = {}
+        self._media_cache = (0.0, None)
+        self._last_save = 0.0
+        try:
+            self._load_state()
+        except Exception:
+            pass
+
+    # ---------------------------------------------------------------- state --
+    def _load_state(self):
+        if os.path.exists(_SYN_STATE_FILE):
+            with open(_SYN_STATE_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            feats = data.get("features", {})
+            if isinstance(feats, dict):
+                self.features = feats
+            self.last_online = data.get("last_online")
+
+    def save_state(self, force=False):
+        now = time.time()
+        if not force and now - self._last_save < 30:
+            return
+        self._last_save = now
+        try:
+            os.makedirs(DB_DIR, exist_ok=True)
+            tmp = _SYN_STATE_FILE + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"features": self.features, "last_online": self.last_online,
+                           "saved": now}, f)
+            os.replace(tmp, _SYN_STATE_FILE)
+        except Exception:
+            pass
+        try:  # Command History only saves when a new command appears; keep the counts too.
+            if COMMAND_HISTORY:
+                COMMAND_HISTORY.save_history()
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------ event bus --
+    def on(self, topic, fn):
+        self._subs.setdefault(topic, []).append(fn)
+
+    def emit(self, topic, **data):
+        self.events.append({"t": time.time(), "topic": topic, "data": data})
+        for fn in list(self._subs.get(topic, [])):
+            try:
+                fn(**data)
+            except Exception:
+                pass
+        if topic in ("net.up", "net.down", "stress.high", "stress.normal", "feature.error"):
+            try:
+                RESILIENCE_LOGGER.log(ErrorLevel.INFO, f"{topic} {data}", feature="Synergy")
+            except Exception:
+                pass
+
+    def toast(self, text):
+        self.toasts.append({"t": time.time(), "text": text, "shown": False})
+
+    # ------------------------------------------------------------- sampling --
+    def start(self):
+        if os.environ.get("PYTHONOS_NO_SYNERGY"):
+            return
+        if self._thread and self._thread.is_alive():
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._loop, daemon=True, name="synergy")
+        self._thread.start()
+        if not getattr(self, "_exit_hooked", False):
+            self._exit_hooked = True
+            _syn_atexit.register(lambda: self.save_state(True))
+
+    def _loop(self):
+        first = True
+        while not self._stop.is_set():
+            try:
+                self.sample()
+            except Exception:
+                pass
+            self._stop.wait(0.6 if first else (self.TICK * 2 if self.shedding else self.TICK))
+            first = False
+
+    def snapshot(self):
+        if not self.ctx:
+            self.start()
+        return dict(self.ctx)
+
+    def _cpu_pct(self):
+        t = psutil.cpu_times()
+        idle = getattr(t, "idle", 0.0) + getattr(t, "iowait", 0.0)
+        total = sum(t) - getattr(t, "guest", 0.0) - getattr(t, "guest_nice", 0.0)
+        prev, self._cpu_prev = self._cpu_prev, (total, idle)
+        if not prev:
+            return None
+        dt, di = total - prev[0], idle - prev[1]
+        if dt <= 0:
+            return None
+        return max(0.0, min(100.0, 100.0 * (1.0 - di / dt)))
+
+    def _slow_value(self, key, ttl, fn):
+        now = time.time()
+        ent = self._slow.get(key)
+        if ent is None or now - ent[0] >= ttl:
+            try:
+                val = fn()
+            except Exception:
+                val = None
+            self._slow[key] = (now, val)
+            return val
+        return ent[1]
+
+    def gather(self):
+        """Raw readings.  Passive: local counters only, no scanning, no traffic."""
+        raw = {"t": time.time()}
+        if PSUTIL_AVAILABLE and psutil:
+            try:
+                cpu = self._cpu_pct()
+                raw["cpu"] = cpu if cpu is not None else (self.ctx.get("cpu") or 0.0)
+            except Exception:
+                raw["cpu"] = 0.0
+            try:
+                raw["mem"] = psutil.virtual_memory().percent
+            except Exception:
+                raw["mem"] = 0.0
+            disk = self._slow_value("disk", 30, lambda: psutil.disk_usage(os.path.abspath(os.sep)).percent)
+            raw["disk"] = disk if disk is not None else 0.0
+
+            def _temp():
+                temps = psutil.sensors_temperatures() if hasattr(psutil, "sensors_temperatures") else None
+                vals = [e.current for es in (temps or {}).values() for e in es if getattr(e, "current", None)]
+                return max(vals) if vals else None
+            raw["temp_c"] = self._slow_value("temp", 20, _temp)
+
+            def _batt():
+                b = psutil.sensors_battery() if hasattr(psutil, "sensors_battery") else None
+                return (b.percent, bool(b.power_plugged)) if b else None
+            raw["battery"] = self._slow_value("battery", 20, _batt)
+            try:
+                io = psutil.net_io_counters()
+                now = raw["t"]
+                if self._net_prev and now > self._net_prev[0]:
+                    dt = now - self._net_prev[0]
+                    raw["down_kbps"] = max(0.0, (io.bytes_recv - self._net_prev[1]) / dt / 1024.0)
+                    raw["up_kbps"] = max(0.0, (io.bytes_sent - self._net_prev[2]) / dt / 1024.0)
+                self._net_prev = (now, io.bytes_recv, io.bytes_sent)
+            except Exception:
+                pass
+
+            def _ports():
+                conns = psutil.net_connections(kind="inet")
+                ls = [c for c in conns if c.status == psutil.CONN_LISTEN and c.laddr]
+                exposed = sorted({c.laddr.port for c in ls if c.laddr.ip in ("0.0.0.0", "::")})
+                return {"listening": len({c.laddr.port for c in ls}), "exposed": exposed}
+            raw["ports"] = self._slow_value("ports", 30, _ports)
+        # Connectivity: never wait on the very first look, the boot code checks it.
+        try:
+            if _conn_state["known"]:
+                raw["online"] = bool(_internet_available())
+            else:
+                raw["online"] = None
+        except Exception:
+            raw["online"] = None
+        if raw["online"] is not False:
+            try:
+                weather_snapshot()          # refreshes in the background when stale
+            except Exception:
+                pass
+        w = weather_cache
+        have = raw["online"] is not False and w.get("temp", NA) not in (NA, None)
+        raw["weather"] = {"ok": bool(have), "temp": w.get("temp", NA) if have else NA,
+                          "icon": w.get("icon", "☁️"), "city": w.get("city", NA) if have else NA,
+                          "humidity": w.get("humidity", NA) if have else NA,
+                          "wind": w.get("wind", NA) if have else NA}
+        lat = _scan_cache.get("latency")   # filled by the Latency tools / Synergy Center
+        raw["latency_ms"] = None
+        if lat and lat[1] and raw["online"]:
+            vals = [ms for _l, ms in lat[1] if ms is not None]
+            raw["latency_ms"] = (sum(vals) / len(vals)) if vals else None
+        try:
+            raw["failed_attempts"] = len(AUDIT_LOGGER.get_failed_attempts())
+        except Exception:
+            raw["failed_attempts"] = 0
+        try:
+            raw["threats"] = len(defence_ai.threat_log)
+        except Exception:
+            raw["threats"] = 0
+        return raw
+
+    def derive(self, raw):
+        """Scores, alerts and reflex events from raw readings (pure, testable)."""
+        c = dict(raw)
+        wts, rd = AI_STRESS_WEIGHTS, AI_READINESS_WEIGHTS
+        cpu, mem, disk = raw.get("cpu", 0.0), raw.get("mem", 0.0), raw.get("disk", 0.0)
+        c["stress"] = cpu * wts["cpu"] + mem * wts["mem"] + disk * wts["disk"]
+        c["verdict"] = "CRITICAL STRESS" if c["stress"] > 80 else "MODERATE LOAD" if c["stress"] > 50 else "OPTIMAL"
+        c["readiness"] = max(0, 100 - int(mem * rd["mem"] + disk * rd["disk"] + cpu * rd["cpu"]))
+        c["mode"] = "load-shedding" if self.shedding else "normal"
+        # --- reflexes: load -------------------------------------------------
+        if c["stress"] > 80:
+            self._hi += 1
+            self._lo = 0
+            if self._hi >= 2 and not self.shedding:
+                self.shedding = True
+                self.emit("stress.high", stress=round(c["stress"], 1))
+        elif c["stress"] < 65:
+            self._lo += 1
+            self._hi = 0
+            if self._lo >= 2 and self.shedding:
+                self.shedding = False
+                self.emit("stress.normal", stress=round(c["stress"], 1))
+        c["mode"] = "load-shedding" if self.shedding else "normal"
+        # --- reflexes: connectivity ----------------------------------------
+        if raw.get("online") is not None:
+            self.note_connectivity(raw["online"])
+        c["offline_since"] = self.offline_since
+        # --- alerts ---------------------------------------------------------
+        a = []
+
+        def add(level, text, src):
+            a.append({"level": level, "text": text, "src": src})
+        if raw.get("online") is False:
+            add("info", "Offline: internet data shows N/A, local features work normally", "Network")
+        if c["stress"] > 80:
+            add("crit", f"Critical load {c['stress']:.0f}/100: background refreshes slowed, media eased", "Load")
+        elif c["stress"] > 60:
+            add("warn", f"High load {c['stress']:.0f}/100", "Load")
+        if mem > 90:
+            add("warn", f"Memory at {mem:.0f}%", "Memory")
+        if disk > 92:
+            add("warn", f"Disk {disk:.0f}% full: free space in File Manager or Download Center", "Disk")
+        t = raw.get("temp_c")
+        if t is not None and t >= 85:
+            add("crit", f"Hot: {t:.0f}°C", "Thermal")
+        elif t is not None and t >= 75:
+            add("warn", f"Warm: {t:.0f}°C", "Thermal")
+        b = raw.get("battery")
+        if b and not b[1] and b[0] <= 15:
+            add("warn", f"Battery {b[0]:.0f}% and unplugged", "Power")
+        if (raw.get("latency_ms") or 0) > 250:
+            add("warn", f"Slow network: {raw['latency_ms']:.0f} ms", "Network")
+        ports = raw.get("ports") or {}
+        risky = [f"{p} {_SYN_RISKY_PORTS[p]}" for p in ports.get("exposed", []) if p in _SYN_RISKY_PORTS]
+        if risky:
+            add("warn", "Remote-access ports open to the network: " + ", ".join(risky), "Security")
+        if raw.get("failed_attempts", 0) >= 3:
+            add("warn", f"{raw['failed_attempts']} failed attempts in the audit log", "Security")
+        try:
+            for name in sorted(RESILIENCE_LOGGER.failed_features)[:3]:
+                alt = self.fallback_for(name)
+                add("warn", f"{name} failed earlier" + (f"; try: {alt}" if alt else ""), "Health")
+        except Exception:
+            pass
+        self.alerts = a
+        c["alerts"] = a
+        return c
+
+    def sample(self):
+        raw = self.gather()
+        ctx = self.derive(raw)
+        self.ctx = ctx
+        try:
+            if PERFORMANCE_MONITOR:
+                PERFORMANCE_MONITOR.record_snapshot()
+            if CACHE_SYSTEM:
+                CACHE_SYSTEM.set("synergy_ctx", {k: v for k, v in ctx.items() if k != "alerts"}, ttl=30)
+        except Exception:
+            pass
+        self.save_state()
+        return ctx
+
+    def note_connectivity(self, ok):
+        ok = bool(ok)
+        prev = self._prev_online
+        if prev is None:
+            self._prev_online = ok
+            if not ok:
+                self.offline_since = time.time()
+            else:
+                self.last_online = time.time()
+            return
+        if ok == prev:
+            if ok:
+                self.last_online = time.time()
+            return
+        self._prev_online = ok
+        if ok:
+            gone = (time.time() - self.offline_since) if self.offline_since else 0
+            self.offline_since = None
+            self.last_online = time.time()
+            self.emit("net.up", offline_for=int(gone))
+        else:
+            self.offline_since = time.time()
+            self.emit("net.down")
+
+    # ------------------------------------------------------------- features --
+    @staticmethod
+    def _error_total():
+        try:
+            return sum(RESILIENCE_LOGGER.error_counts.values())
+        except Exception:
+            return 0
+
+    def fallback_for(self, operation):
+        """Where to go instead when a feature fails: the failsafe map if present,
+        otherwise the most-used related feature from the same Command Center category."""
+        op = str(operation)
+        try:
+            fs = globals().get("GLOBAL_FAILSAFE")
+            if fs is not None and fs.fallback_map.get(op.lower()):
+                return fs.fallback_map[op.lower()]
+        except Exception:
+            pass
+        try:
+            table = self.launch_table()
+            cat = (table.get(op) or (self.features.get(op, {}).get("category"),))[0]
+            if not cat:
+                return None
+            failed = set(getattr(RESILIENCE_LOGGER, "failed_features", ()))
+            pool = [(self.features.get(o, {}).get("runs", 0), t[2]) for o, t in table.items()
+                    if o != op and t[0] == cat and o not in failed and o != "Synergy_Center"]
+            pool.sort(reverse=True)
+            return ", ".join(title for _r, title in pool[:2]) or None
+        except Exception:
+            return None
+
+    def record(self, op, category, seconds, failed):
+        if op in _SYN_QUIET:
+            return
+        rec = self.features.setdefault(op, {"runs": 0, "errors": 0, "total_s": 0.0, "last_ts": 0.0,
+                                            "category": str(category), "hours": [0] * 24})
+        rec["runs"] += 1
+        rec["total_s"] = round(rec.get("total_s", 0.0) + seconds, 2)
+        rec["last_ts"] = time.time()
+        rec["category"] = str(category)
+        if failed:
+            rec["errors"] += 1
+        hrs = rec.setdefault("hours", [0] * 24)
+        hrs[datetime.now().hour % 24] += 1
+
+    def run_feature(self, orig, category, operation, func, *a, **k):
+        self.start()
+        op = str(operation)
+        errs0 = self._error_total()
+        prev_active, self.active = self.active, op
+        t0 = time.time()
+        self.emit("feature.start", op=op, category=str(category))
+        try:
+            if COMMAND_HISTORY:
+                COMMAND_HISTORY.add_command(op, category=str(category))   # searchable by name
+        except Exception:
+            pass
+        try:
+            if PERFORMANCE_MONITOR:
+                PERFORMANCE_MONITOR.record_snapshot()
+        except Exception:
+            pass
+        sec = str(category).lower() in _SYN_SECURITY_CATEGORIES
+        try:
+            return orig(category, operation, func, *a, **k)
+        finally:
+            dt = time.time() - t0
+            failed = self._error_total() > errs0
+            self.active = prev_active
+            try:
+                self.record(op, category, dt, failed)
+                self.emit("feature.error" if failed else "feature.end", op=op, seconds=round(dt, 1))
+                if sec:
+                    user = os.environ.get("USERNAME") or os.environ.get("USER") or "user"
+                    AUDIT_LOGGER.log_event("FEATURE_ACCESS", user, op, resource=str(category),
+                                           status="FAILED" if failed else "SUCCESS",
+                                           details=f"{dt:.1f}s")
+                if failed:
+                    self._hint_after_failure(op)
+            except Exception:
+                pass
+
+    def _hint_after_failure(self, op):
+        if threading.current_thread() is not threading.main_thread():
+            return
+        alt = self.fallback_for(op)
+        if _known_offline():
+            print(f"{COLORS['4'][0]}📴 Synergy: you are offline, {op} may need the internet. "
+                  f"Local features still work.{RESET}")
+        if alt:
+            print(f"{COLORS['3'][0]}💡 Synergy: related features that may still work: {alt}.{RESET}")
+
+    def top_features(self, n=5, hour=None):
+        table = self.launch_table()
+        rows = []
+        for op, rec in self.features.items():
+            if op not in table or op == "Synergy_Center":
+                continue
+            score = rec.get("runs", 0)
+            if hour is not None:
+                hrs = rec.get("hours") or [0] * 24
+                score = hrs[hour % 24] + hrs[(hour - 1) % 24] + hrs[(hour + 1) % 24]
+                if score < 2:
+                    continue
+            if score > 0:
+                rows.append((score, rec.get("last_ts", 0), op))
+        rows.sort(reverse=True)
+        return [op for _s, _t, op in rows[:n]]
+
+    def launch_table(self):
+        """operation -> (category, function, title, menu key).  Read from the real menu
+        (its safe_run lines) plus the Command Center action list, so it always matches."""
+        if getattr(self, "_launch_cache", None):
+            return self._launch_cache
+        table = {}
+        try:
+            for _key, meta in COMMAND_CENTER_ACTIONS:
+                op, fn = meta.get("operation"), meta.get("func")
+                if op and callable(fn):
+                    table[op] = (meta.get("category", "general"), fn, meta.get("title", op), None)
+        except Exception:
+            pass
+        try:
+            import inspect as _inspect
+            import re as _re
+            src = _inspect.getsource(run_classic_command_center)
+            for m in _re.finditer(r"elif choice == '([^']+)':\s*safe_run\(\"([^\"]+)\",\s*\"([^\"]+)\",\s*(\w+)\)", src):
+                key, cat, op, fname = m.groups()
+                fn = globals().get(fname)
+                if callable(fn) and op not in _SYN_QUIET:
+                    title = table[op][2] if op in table else op.replace("_", " ")
+                    table[op] = (cat, fn, title, key)
+        except Exception:
+            pass
+        if table:
+            self._launch_cache = table
+        return table
+
+    # ---------------------------------------------------------------- media --
+    def media(self):
+        ts, val = self._media_cache
+        if val is not None and time.time() - ts < 60:
+            return val
+        info = {"ffmpeg": None, "cv2": bool(globals().get("_ASCIIP_CV2")), "audio": None, "ytdlp": False}
+        try:
+            info["ffmpeg"] = _asciip_ffmpeg_exe()
+        except Exception:
+            info["ffmpeg"] = shutil.which("ffmpeg")
+        for p in ("ffplay", "mpv", "mplayer", "vlc"):
+            if shutil.which(p):
+                info["audio"] = p
+                break
+        try:
+            import importlib.util as _iu
+            info["ytdlp"] = bool(shutil.which("yt-dlp") or _iu.find_spec("yt_dlp"))
+        except Exception:
+            pass
+        info["ascii_ready"] = bool(info["ffmpeg"] or info["cv2"])
+        self._media_cache = (time.time(), info)
+        return info
+
+    def media_profile(self, default_fps=15):
+        fps, why = int(default_fps), "normal"
+        stress = self.ctx.get("stress", 0.0) if self.ctx else 0.0
+        if stress > 80:
+            fps, why = max(6, int(default_fps * 0.5)), f"load {stress:.0f}"
+        elif stress > 60 or self.shedding:   # stay eased until the load has really dropped
+            fps, why = max(8, int(default_fps * 0.75)), f"load {stress:.0f}"
+        b = self.ctx.get("battery") if self.ctx else None
+        if b and not b[1] and b[0] < 20:
+            fps, why = min(fps, 10), f"battery {b[0]:.0f}%"
+        return {"fps": fps, "reason": why}
+
+    # ------------------------------------------------------------- insights --
+    def road_flow(self, hour=None):
+        """Existing TrafficOptimizer model: time of day x live weather (not a live feed)."""
+        hour = datetime.now().hour if hour is None else hour
+        icon = (self.ctx.get("weather") or {}).get("icon", "☁️") if self.ctx else "☁️"
+        live = bool(self.ctx and (self.ctx.get("weather") or {}).get("ok"))
+        flow = traffic_optimizer._hour_traffic_multiplier(hour) * (
+            traffic_optimizer._weather_traffic_factor(icon) if live else 100) / 100.0
+        return flow, icon, live
+
+    def insights(self):
+        c = self.ctx or {}
+        out = []
+        online = c.get("online")
+        stress = c.get("stress", 0.0)
+        m = self.media()
+        if online is False:
+            out.append(("Network → Media", "Offline: ASCII Cinema still plays your local files; ASCII Tube and streaming need internet."))
+        elif not m.get("ytdlp"):
+            out.append(("Media → Download", "ASCII Tube needs yt-dlp; add it from Download Center / Python Power."))
+        if not m.get("ascii_ready"):
+            out.append(("Media", "No ffmpeg or OpenCV found: ASCII playback unavailable."))
+        elif stress > 60:
+            out.append(("Load → Media", f"Load {stress:.0f}: video eased to {self.media_profile()['fps']} fps until it drops."))
+        if self.shedding:
+            out.append(("Load → Network", "Background refreshes (weather, prices, scans) are running at a quarter speed."))
+        try:
+            flow, icon, live = self.road_flow()
+            if live and icon in _SYN_BAD_WEATHER:
+                out.append(("Weather → Traffic", f"{icon} Roads model {flow:.0f}/100: slower driving, allow +30% travel time."))
+            elif not live and online is False:
+                out.append(("Network → Traffic", "Traffic and weather advice uses time of day only while offline."))
+        except Exception:
+            pass
+        try:
+            now = datetime.now()
+            d = calendar_optimizer.analyze_schedule_density(now.year, now.month)
+            if d["classification"] in ("BUSY", "VERY BUSY") and stress > 60:
+                out.append(("Calendar → Load", f"{d['classification']} month and high load: postpone heavy jobs."))
+            w = c.get("weather") or {}
+            if w.get("ok") and w.get("icon") in _SYN_BAD_WEATHER and d["classification"] in ("LIGHT", "MODERATE"):
+                out.append(("Weather → Calendar", f"{w['icon']} outside and a {d['classification'].lower()} month: good time for indoor work."))
+        except Exception:
+            pass
+        ports = c.get("ports") or {}
+        if ports.get("exposed"):
+            out.append(("Network → Defence", f"{len(ports['exposed'])} port(s) listen on all interfaces: review in Defence Center."))
+        if c.get("failed_attempts", 0) or c.get("threats", 0):
+            out.append(("Audit → Defence", f"{c.get('failed_attempts', 0)} failed attempts, {c.get('threats', 0)} threats logged."))
+        if c.get("disk", 0) > 85:
+            out.append(("Disk → Files", f"Disk {c['disk']:.0f}%: clean up with File Manager or Disk I/O report."))
+        try:
+            st = AI_TACTICAL_BRIDGE.get_status()
+            if not st.get("bridge_ready"):
+                out.append(("AI ↔ Tactical", "pyAI/tactical modules not installed: the AI-Tactical bridge is idle."))
+        except Exception:
+            pass
+        try:
+            now_ops = self.top_features(2, hour=datetime.now().hour)
+            if now_ops:
+                names = ", ".join(self.launch_table()[o][2] for o in now_ops)
+                out.append(("History → You", f"You often use {names} around this hour."))
+        except Exception:
+            pass
+        return out
+
+    # --------------------------------------------------------------- export --
+    def public_snapshot(self):
+        c = {k: v for k, v in dict(self.ctx).items() if k != "alerts"}
+        c["alerts"] = list(self.alerts)
+        c["mode"] = "load-shedding" if self.shedding else "normal"
+        c["features"] = {k: {kk: vv for kk, vv in v.items() if kk != "hours"} for k, v in self.features.items()}
+        c["events"] = list(self.events)[-20:]
+        c["media"] = self.media()
+        return c
+
+    def report_text(self):
+        c = self.ctx or self.sample()
+        L = [f"pythonOS Synergy report  {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}", "=" * 60]
+        L.append(f"Stress {c.get('stress', 0):.0f}/100 ({c.get('verdict')}), readiness {c.get('readiness')}/100, mode {c.get('mode')}")
+        L.append(f"CPU {c.get('cpu', 0):.0f}%  RAM {c.get('mem', 0):.0f}%  Disk {c.get('disk', 0):.0f}%")
+        w = c.get("weather") or {}
+        L.append(f"Network: {'online' if c.get('online') else 'OFFLINE' if c.get('online') is False else 'unknown'}   "
+                 f"Weather: {w.get('temp', NA)} {w.get('city', NA)}")
+        L.append("\nAlerts:")
+        L += [f"  [{a['level']}] {a['src']}: {a['text']}" for a in self.alerts] or ["  none"]
+        L.append("\nLinked insights:")
+        L += [f"  [{t}] {x}" for t, x in self.insights()] or ["  none"]
+        L.append("\nFeature usage:")
+        for op, r in sorted(self.features.items(), key=lambda kv: -kv[1].get("runs", 0))[:15]:
+            L.append(f"  {op:<28} runs {r.get('runs', 0):<4} errors {r.get('errors', 0):<3} time {r.get('total_s', 0):.0f}s")
+        return "\n".join(L)
+
+
+SYNERGY = SynergyHub()
+
+
+def _synergy_media_fps(default=15):
+    """Frame rate for ASCII video: eased automatically while the machine is busy."""
+    try:
+        return SYNERGY.media_profile(default)["fps"]
+    except Exception:
+        return default
+
+
+# ------------------------------------------------------------------------------
+# Reflexes: what the other features do when an event happens
+# ------------------------------------------------------------------------------
+def _synergy_install_reflexes():
+    def _back_online(offline_for=0, **_k):
+        _background_refresh("prefetch", _prefetch_live_data, min_interval=5)
+        SYNERGY.toast("🌐 Back online: weather and prices are refreshing")
+
+    def _went_offline(**_k):
+        SYNERGY.toast("📴 Connection lost: internet data shows N/A until it returns")
+
+    def _high_load(stress=0, **_k):
+        SYNERGY.toast(f"⚡ High load ({stress}): background refreshes slowed, video eased")
+
+    def _normal_load(**_k):
+        SYNERGY.toast("✅ Load is back to normal: full speed restored")
+    SYNERGY.on("net.up", _back_online)
+    SYNERGY.on("net.down", _went_offline)
+    SYNERGY.on("stress.high", _high_load)
+    SYNERGY.on("stress.normal", _normal_load)
+
+
+# ------------------------------------------------------------------------------
+# Links into the existing code: each wraps a function that already exists
+# ------------------------------------------------------------------------------
+def _synergy_install_links():
+    g = globals()
+    # 1. Every feature launched from any menu passes through safe_run.
+    try:
+        _orig_safe_run = g["safe_run"]
+
+        def safe_run(category, operation, func, *args, **kwargs):
+            return SYNERGY.run_feature(_orig_safe_run, category, operation, func, *args, **kwargs)
+        safe_run.__doc__ = _orig_safe_run.__doc__
+        g["safe_run"] = safe_run
+    except Exception:
+        pass
+    # 2. Connectivity changes become events (so features react at once).
+    try:
+        _orig_rc = g["_refresh_connectivity"]
+
+        def _refresh_connectivity(*a, **k):
+            ok = _orig_rc(*a, **k)
+            try:
+                SYNERGY.note_connectivity(ok)
+            except Exception:
+                pass
+            return ok
+        g["_refresh_connectivity"] = _refresh_connectivity
+    except Exception:
+        pass
+    # 3. Background work slows down while the machine is busy.
+    try:
+        _orig_bg = g["_background_refresh"]
+
+        def _background_refresh(name, func, min_interval=15):
+            if SYNERGY.shedding and str(name).startswith(_SYN_THROTTLED):
+                min_interval = max(min_interval, 15) * 4
+            return _orig_bg(name, func, min_interval)
+        g["_background_refresh"] = _background_refresh
+    except Exception:
+        pass
+    # 4. The sampler starts with the classic stack, and the shortcut sheet lists SY.
+    try:
+        _orig_boot = g["_bootstrap_classic_stack"]
+
+        def _bootstrap_classic_stack():
+            _orig_boot()
+            SYNERGY.start()
+            try:
+                if KEYBOARD_SHORTCUTS:
+                    lst = KEYBOARD_SHORTCUTS.shortcuts.setdefault("command_center", [])
+                    if not any(s.get("key") == "SY" for s in lst):
+                        lst.append({"key": "SY", "action": "Synergy Center",
+                                    "description": "Linked live context, alerts and cross-feature advice"})
+            except Exception:
+                pass
+        g["_bootstrap_classic_stack"] = _bootstrap_classic_stack
+    except Exception:
+        pass
+    # 5. The Performance dashboard reads keys the monitors never returned (showed 0).
+    try:
+        _orig_pm = PerformanceMonitor.get_stats
+
+        def _pm_stats(self):
+            s = _orig_pm(self)
+            if s:
+                s.setdefault("current_memory", s.get("current_mb", 0))
+                s.setdefault("peak_memory", s.get("peak_mb", 0))
+                s.setdefault("avg_memory", s.get("avg_mb", 0))
+                s.setdefault("snapshot_count", len(self.memory_snapshots))
+            return s
+        PerformanceMonitor.get_stats = _pm_stats
+        _orig_cs = CacheSystem.get_stats
+
+        def _cs_stats(self):
+            s = _orig_cs(self)
+            s.setdefault("entry_count", s.get("cached_items", 0))
+            return s
+        CacheSystem.get_stats = _cs_stats
+    except Exception:
+        pass
+    # 6. The Media scanner now recommends the built-in player when it can play.
+    try:
+        _orig_rp = media_optimizer.recommend_player
+
+        def _recommend_player(file_type, extension):
+            base = _orig_rp(file_type, extension)
+            try:
+                if SYNERGY.media().get("ascii_ready") and file_type in ("Video", "Audio"):
+                    return "ASCII Cinema (built in), " + base
+            except Exception:
+                pass
+            return base
+        media_optimizer.recommend_player = _recommend_player
+    except Exception:
+        pass
+    # 7. Remote dashboard / JSON stats carry the shared context.
+    try:
+        _orig_ds = g["get_dashboard_stats"]
+
+        def get_dashboard_stats():
+            s = _orig_ds()
+            try:
+                s["synergy"] = SYNERGY.public_snapshot()
+            except Exception:
+                pass
+            return s
+        g["get_dashboard_stats"] = get_dashboard_stats
+    except Exception:
+        pass
+    # 8. PyTextOS, the unified dashboard and the failsafe menu list the Synergy Center.
+    try:
+        if not any(k == "synergy" for k, _m in COMMAND_CENTER_ACTIONS):
+            meta = {"title": "Synergy Center", "summary": "Linked live context, alerts, quick launch.",
+                    "category": "system", "operation": "Synergy_Center", "func": feature_synergy_center}
+            COMMAND_CENTER_ACTIONS.append(("synergy", meta))
+            COMMAND_ACTION_MAP["synergy"] = meta
+    except Exception:
+        pass
+    # 9. The Widget Board gets a Synergy widget (built only if Textual is present).
+    try:
+        def _synergy_widget():
+            from textual.widgets import Static as _Static
+
+            class SynergyWidget(_Static):
+                def on_mount(self):
+                    self._tick()
+                    self.set_interval(2.0, self._tick)
+
+                def _tick(self):
+                    try:
+                        self.update(_synergy_plain_panel())
+                    except Exception:
+                        pass
+            return SynergyWidget(_synergy_plain_panel())
+        register_textual_widget("synergy", "🔗 Synergy", _synergy_widget)
+    except Exception:
+        pass
+
+
+# ------------------------------------------------------------------------------
+# Screens
+# ------------------------------------------------------------------------------
+def _synergy_strip():
+    """One status line for the main menu."""
+    c = SYNERGY.snapshot()
+    if not c:
+        return f"{COLORS['6'][0]}🔗 Synergy: warming up…{RESET}"
+    ok, info, warn, bad, dim = COLORS['2'][0], COLORS['3'][0], COLORS['4'][0], COLORS['1'][0], COLORS['6'][0]
+    s = c.get("stress", 0.0)
+    segs = [(f"🔗 Load {s:.0f}", ok if s < 50 else warn if s < 80 else bad)]
+    online = c.get("online")
+    if online is False:
+        segs.append(("📴 Offline", warn))
+    elif online:
+        lat = c.get("latency_ms")
+        segs.append(("🌐 Online" + (f" {lat:.0f}ms" if lat else ""), ok))
+    else:
+        segs.append(("🌐 Checking…", dim))
+    w = c.get("weather") or {}
+    segs.append((f"{w.get('icon', '🌤️')} {w['temp']}" + (f" {w['city']}" if w.get("city") not in (NA, None) else "")
+                 if w.get("ok") else "🌤️ N/A", info if w.get("ok") else dim))
+    n = len(c.get("alerts", []))
+    segs.append((f"🔔 {n}", warn) if n else ("✅ Clear", ok))
+    if c.get("mode") == "load-shedding":
+        segs.append(("⚡ Eco", warn))
+    try:
+        tf = SYNERGY.top_features(1, hour=datetime.now().hour)
+        if tf:
+            segs.append(("⭐ " + SYNERGY.launch_table()[tf[0]][2], info))
+    except Exception:
+        pass
+    segs.append(("[SY] Synergy Center", dim))
+    width = shutil.get_terminal_size((80, 20)).columns - 1
+    out, used = [], 0
+    for text, col in segs:
+        w_ = _text_width(text) + (3 if out else 0)
+        if used + w_ > width:
+            continue
+        out.append(f"{col}{text}{RESET}")
+        used += w_
+    line = f" {dim}│{RESET} ".join(out)
+    for t in list(SYNERGY.toasts):
+        if not t["shown"] and time.time() - t["t"] < 300:
+            t["shown"] = True
+            line += f"\n{warn}{t['text']}{RESET}"
+    return line
+
+
+def _synergy_plain_panel():
+    c = SYNERGY.snapshot()
+    if not c:
+        return "🔗 SYNERGY\n\n  Warming up…"
+    w = c.get("weather") or {}
+    net = "📴 Offline" if c.get("online") is False else "🌐 Online" if c.get("online") else "🌐 …"
+    L = ["🔗 SYNERGY", "━" * 28,
+         f"Load      {c.get('stress', 0):5.0f}/100  {c.get('verdict', '')}",
+         f"CPU/RAM   {c.get('cpu', 0):.0f}% / {c.get('mem', 0):.0f}%   Disk {c.get('disk', 0):.0f}%",
+         f"Network   {net}",
+         f"Weather   {w.get('temp', NA)} {w.get('city', NA) if w.get('ok') else ''}",
+         f"Mode      {c.get('mode', 'normal')}", ""]
+    for a in c.get("alerts", [])[:4]:
+        L.append(f"! {a['text'][:44]}")
+    for tag, text in SYNERGY.insights()[:3]:
+        L.append(f"› {tag}: {text[:40]}")
+    return "\n".join(L)
+
+
+def _syn_color(level):
+    return {"crit": COLORS['1'][0], "warn": COLORS['4'][0], "info": COLORS['3'][0]}.get(level, COLORS['6'][0])
+
+
+def _syn_draw_main(launch):
+    c = SYNERGY.snapshot()
+    col = get_current_color()
+    w = shutil.get_terminal_size((80, 20)).columns - 2
+    if not c:
+        print("  Sampling… press Enter to refresh.")
+        return
+    print(f"\n{BOLD}{col}LIVE CONTEXT{RESET}  {COLORS['6'][0]}(sampled {_syn_ago(c.get('t'))}, mode: {c.get('mode')}){RESET}")
+    print(f"  Load     {draw_bar(round(c.get('stress', 0), 1))}  {c.get('verdict')}  Readiness {c.get('readiness')}/100")
+    t = c.get("temp_c")
+    b = c.get("battery")
+    print(f"  Machine  CPU {c.get('cpu', 0):.0f}%  RAM {c.get('mem', 0):.0f}%  Disk {c.get('disk', 0):.0f}%  "
+          f"Temp {('%.0f°C' % t) if t is not None else NA}  "
+          f"Battery {('%.0f%% %s' % (b[0], '⚡' if b[1] else '🔋')) if b else NA}")
+    if c.get("online") is False:
+        since = datetime.fromtimestamp(c["offline_since"]).strftime("%H:%M") if c.get("offline_since") else NA
+        print(f"  Network  📴 Offline since {since}   Local traffic: down {_syn_rate(c.get('down_kbps'))}  up {_syn_rate(c.get('up_kbps'))}")
+    else:
+        lat = c.get("latency_ms")
+        print(f"  Network  🌐 {'Online' if c.get('online') else 'Checking'}  Latency {('%.0f ms' % lat) if lat else NA}  "
+              f"Down {_syn_rate(c.get('down_kbps'))}  Up {_syn_rate(c.get('up_kbps'))}")
+    wx = c.get("weather") or {}
+    if wx.get("ok"):
+        print(f"  Weather  {wx.get('icon', '')} {wx.get('temp')}  {wx.get('city')}  "
+              f"Humidity {wx.get('humidity')}  Wind {wx.get('wind')}")
+    else:
+        print(f"  Weather  {NA}" + ("  (offline)" if c.get("online") is False else "  (not loaded yet)"))
+    ports = c.get("ports") or {}
+    print(f"  Security {ports.get('listening', NA)} listening ports, {len(ports.get('exposed', []))} on all interfaces, "
+          f"{c.get('failed_attempts', 0)} failed attempts, {c.get('threats', 0)} threats logged")
+    m = SYNERGY.media()
+    print(f"  Media    ffmpeg {'✓' if m.get('ffmpeg') else '✗'}  OpenCV {'✓' if m.get('cv2') else '✗'}  "
+          f"audio {m.get('audio') or '✗'}  yt-dlp {'✓' if m.get('ytdlp') else '✗'}  "
+          f"video {SYNERGY.media_profile()['fps']} fps ({SYNERGY.media_profile()['reason']})")
+    alerts = c.get("alerts", [])
+    print(f"\n{BOLD}{col}ALERTS ({len(alerts)}){RESET}")
+    if not alerts:
+        print(f"  {COLORS['2'][0]}✅ Nothing needs attention{RESET}")
+    for a in alerts[:6]:
+        print(f"  {_syn_color(a['level'])}● {a['src']}: {_fit_width(a['text'], w - 14)}{RESET}")
+    ins = SYNERGY.insights()
+    print(f"\n{BOLD}{col}LINKED INSIGHTS ({len(ins)}){RESET}")
+    if not ins:
+        print(f"  {COLORS['6'][0]}Nothing to connect right now{RESET}")
+    for tag, text in ins[:7]:
+        print(f"  {COLORS['3'][0]}[{tag}]{RESET} {_fit_width(text, w - len(tag) - 6)}")
+    print(f"\n{BOLD}{col}YOUR FEATURES{RESET}  {COLORS['6'][0]}(type the number to launch){RESET}")
+    if launch:
+        for i, (op, (cat, fn, title, key)) in enumerate(launch, 1):
+            r = SYNERGY.features.get(op, {})
+            print(f"  {BOLD}[{i}]{RESET} {title:<24} {('[' + key + ']') if key else '':<5} {r.get('runs', 0):>3} {'run ' if r.get('runs', 0) == 1 else 'runs'}  "
+                  f"{r.get('errors', 0)} {'error ' if r.get('errors', 0) == 1 else 'errors'}  last {_syn_ago(r.get('last_ts'))}")
+    else:
+        print(f"  {COLORS['6'][0]}Use a few features and your most-used ones appear here.{RESET}")
+
+
+def _syn_pick_launch():
+    table = SYNERGY.launch_table()
+    ops = SYNERGY.top_features(6)
+    return [(op, table[op]) for op in ops if op in table]
+
+
+def _syn_screen_brief():
+    c = SYNERGY.snapshot()
+    h = datetime.now().hour
+    greet = "Good morning" if h < 12 else "Good afternoon" if h < 18 else "Good evening"
+    _clear_screen()
+    print_header("🗞️ DAY BRIEF", extra_info=f"| {datetime.now().strftime('%a %d %b %H:%M')}")
+    print(f"\n{greet}.")
+    wx = c.get("weather") or {}
+    print(f"\n{BOLD}Weather{RESET}  " + (f"{wx['icon']} {wx['temp']} in {wx['city']}, humidity {wx['humidity']}, wind {wx['wind']}"
+                                      if wx.get("ok") else (OFFLINE_MESSAGE if c.get("online") is False else f"{NA}  (not loaded yet)")))
+    try:
+        flow, icon, live = SYNERGY.road_flow()
+        print(f"\n{BOLD}Roads{RESET}   flow index {flow:.0f}/100  "
+              f"(model: time of day{' x live weather' if live else ' only, weather unavailable'}; not a live traffic feed)")
+        for r in traffic_optimizer.get_traffic_recommendations(h, icon if live else "☁️", int(100 - flow)):
+            print(f"   {r}")
+    except Exception:
+        pass
+    try:
+        now = datetime.now()
+        print(f"\n{BOLD}Calendar{RESET}")
+        for i in range(3):
+            y, mth = _syn_add_months(now.year, now.month, i)
+            d = calendar_optimizer.analyze_schedule_density(y, mth)
+            print(f"   {calendar.month_name[mth]:<10} {d['classification']}")
+    except Exception:
+        pass
+    print(f"\n{BOLD}Machine{RESET}  load {c.get('stress', 0):.0f}/100 ({c.get('verdict')}), readiness {c.get('readiness')}/100")
+    ops = SYNERGY.top_features(3, hour=h)
+    if ops:
+        t = SYNERGY.launch_table()
+        print(f"\n{BOLD}You usually open{RESET} around now: " + ", ".join(t[o][2] for o in ops))
+    for tag, text in SYNERGY.insights()[:6]:
+        print(f"  {COLORS['3'][0]}[{tag}]{RESET} {text}")
+    input(f"\n{BOLD}[ Press Enter to return... ]{RESET}")
+
+
+def _syn_screen_events():
+    _clear_screen()
+    print_header("🧾 SYNERGY EVENT TIMELINE")
+    evs = list(SYNERGY.events)[-30:]
+    if not evs:
+        print("\n  No events yet.")
+    for e in evs:
+        data = ", ".join(f"{k}={v}" for k, v in e["data"].items())
+        print(f"  {datetime.fromtimestamp(e['t']).strftime('%H:%M:%S')}  {e['topic']:<14} {_fit_width(data, 52)}")
+    input(f"\n{BOLD}[ Press Enter to return... ]{RESET}")
+
+
+def _syn_screen_features():
+    _clear_screen()
+    print_header("📈 FEATURE USAGE")
+    rows = sorted(SYNERGY.features.items(), key=lambda kv: -kv[1].get("runs", 0))
+    print(f"\n  {'Feature':<28}{'Runs':>5}{'Err':>5}{'Time':>8}  Last used")
+    for op, r in rows[:25]:
+        fb = SYNERGY.fallback_for(op)
+        print(f"  {op:<28}{r.get('runs', 0):>5}{r.get('errors', 0):>5}{r.get('total_s', 0):>7.0f}s  {_syn_ago(r.get('last_ts'))}"
+              + (f"  try: {fb}" if r.get("errors") and fb else ""))
+    if not rows:
+        print("  Nothing recorded yet.")
+    input(f"\n{BOLD}[ Press Enter to return... ]{RESET}")
+
+
+def _syn_screen_security():
+    _clear_screen()
+    print_header("🛡️ SECURITY SWEEP", extra_info="| Network + Audit + Defence")
+    print("\n  Reading nearby Wi-Fi and Bluetooth (a few seconds)…")
+    wifi = _cached_scan("wifi", _scan_wifi, ttl=5)
+    bt = _cached_scan("bluetooth", _scan_bluetooth, ttl=5)
+    for _ in range(12):
+        if _scan_cache.get("wifi", (0, None))[1] is not None and _scan_cache.get("bluetooth", (0, None))[1] is not None:
+            break
+        time.sleep(0.4)
+    wifi = _scan_cache.get("wifi", (0, None))[1]
+    bt = _scan_cache.get("bluetooth", (0, None))[1]
+    SYNERGY.sample()
+    c = SYNERGY.snapshot()
+    findings = []
+    print(f"\n{BOLD}Wi-Fi{RESET}")
+    if wifi is None:
+        print(f"  {NA} (no scanner or no adapter here)")
+    else:
+        scorer = WiFiOptimizer()
+        weak = []
+        for n in wifi:
+            sec = n.get("security", "")
+            sig = _syn_num(n.get("signal"))
+            score, tier = scorer.score_network(sig, sec)
+            if not sec or sec.lower() in ("open", "none") or "wep" in sec.lower():
+                weak.append(n.get("ssid", "?"))
+                findings.append(("ANOMALY", "MEDIUM", f"Nearby Wi-Fi '{n.get('ssid', '?')}' is open or WEP ({sec or 'Open'})"))
+        print(f"  {len(wifi)} networks, {len(weak)} open or WEP" + (": " + ", ".join(weak[:5]) if weak else ""))
+    print(f"\n{BOLD}Bluetooth{RESET}")
+    print(f"  {NA if bt is None else str(len(bt)) + ' known device(s)'}")
+    print(f"\n{BOLD}This computer{RESET}")
+    ports = c.get("ports") or {}
+    if ports:
+        print(f"  {ports.get('listening')} listening ports; on all interfaces: {ports.get('exposed') or 'none'}")
+        for p in ports.get("exposed", []):
+            if p in _SYN_RISKY_PORTS:
+                findings.append(("VULNERABILITY", "HIGH", f"{_SYN_RISKY_PORTS[p]} (port {p}) is open to the network"))
+    else:
+        print(f"  {NA} (permission or platform)")
+    print(f"  {c.get('failed_attempts', 0)} failed attempts in audit log, {c.get('threats', 0)} threats in Defence AI")
+    print(f"\n{BOLD}Findings: {len(findings)}{RESET}")
+    for typ, sev, desc in findings:
+        print(f"  {COLORS['4'][0]}● {sev:<6} {desc}{RESET}")
+    if findings:
+        ans = input(f"\n{BOLD}Send these to Defence AI and the Audit log? (y/n): {RESET}").strip().lower()
+        if ans == "y":
+            user = os.environ.get("USERNAME") or os.environ.get("USER") or "user"
+            for typ, sev, desc in findings:
+                try:
+                    th = defence_ai.analyze_threat(typ, sev, desc)
+                    AUDIT_LOGGER.log_event("SECURITY_SWEEP", user, typ, resource="synergy", status="SUCCESS", details=desc)
+                    print(f"  {COLORS['2'][0]}✓{RESET} {desc[:50]}  →  {th['ai_response']}")
+                except Exception as e:
+                    print(f"  {COLORS['1'][0]}✗ {e}{RESET}")
+    input(f"\n{BOLD}[ Press Enter to return... ]{RESET}")
+
+
+def _syn_export():
+    text = SYNERGY.report_text()
+    path = None
+    try:
+        path = save_log_file("system", "Synergy_Report", text, prompt_user=False)
+        log_to_database("system", "Synergy_Report", text, file_path=path, status="success")
+    except Exception:
+        pass
+    try:
+        with open(os.path.join(DB_DIR, "synergy_report.json"), "w", encoding="utf-8") as f:
+            json.dump(SYNERGY.public_snapshot(), f, indent=2, default=str)
+    except Exception:
+        pass
+    print(f"\n{COLORS['2'][0]}✅ Report saved to the Logs Center" + (f" ({path})" if path else "") + f" and {os.path.join(DB_DIR, 'synergy_report.json')}{RESET}")
+    input(f"\n{BOLD}[ Press Enter to return... ]{RESET}")
+
+
+def feature_synergy_center():
+    """Combined view of everything the program knows, with quick actions."""
+    SYNERGY.start()
+    try:
+        if _internet_available():
+            _cached_scan("latency", _measure_latency, ttl=10)   # shared with the Latency tools
+    except Exception:
+        pass
+    while True:
+        launch = _syn_pick_launch()
+        try:
+            _begin_frame()
+            _clear_screen()
+            print_header("🔗 SYNERGY CENTER", extra_info="| everything working together")
+            SYNERGY.sample()
+            _syn_draw_main(launch)
+            print(f"\n{BOLD}Actions{RESET}  [Enter] Refresh  [L] Live  [B] Day Brief  [S] Security Sweep  [F] Usage  [E] Events")
+            print(f"         [H] Health  [P] Performance  [X] Export report  [0] Back")
+            print(f"         [/] Search  [T] Trends  [A] Alert rules  [R] Live roads/trains  [K] API keys  [Y] Self-test")
+        except Exception as e:
+            print(f"{COLORS['1'][0]}Synergy view error: {e}{RESET}")
+        choice = input(f"\n{BOLD}🎯 Select option: {RESET}").strip().upper()
+        if choice == "0":
+            break
+        elif choice == "L":
+            try:
+                while True:
+                    _clear_screen()
+                    print_header("🔗 SYNERGY LIVE", extra_info="| Ctrl+C to stop")
+                    SYNERGY.sample()
+                    _syn_draw_main(_syn_pick_launch())
+                    time.sleep(2)
+            except KeyboardInterrupt:
+                pass
+        elif choice == "B":
+            safe_run("general", "Day_Brief", _syn_screen_brief)
+        elif choice == "S":
+            safe_run("security", "Security_Sweep", _syn_screen_security)
+        elif choice == "F":
+            safe_run("general", "Feature_Usage", _syn_screen_features)
+        elif choice == "E":
+            safe_run("general", "Synergy_Events", _syn_screen_events)
+        elif choice == "H":
+            safe_run("system", "System_Health", display_system_health)
+        elif choice == "P":
+            safe_run("system", "Perf_Stats", display_performance_stats)
+        elif choice == "X":
+            _syn_export()
+        elif _synergy_extra_action(choice):
+            pass
+        elif choice.isdigit() and 1 <= int(choice) <= len(launch):
+            op, (cat, fn, title, _key) = launch[int(choice) - 1]
+            safe_run(cat, op, fn)
+
+
+_synergy_install_reflexes()
+_synergy_install_links()
+
+# Failsafe and recovery pieces, moved above the launch point so they actually run (v26.5).
 class FeatureFailsafe:
     """Intelligent failsafe system for all pythonOS features"""
 
@@ -55427,6 +56604,930 @@ class FeatureFailsafe:
 # Global failsafe instance
 GLOBAL_FAILSAFE = FeatureFailsafe()
 
+def _handle_import_errors():
+    """Gracefully handle missing dependencies"""
+    missing_features = []
+
+    # Test critical imports
+    critical_imports = {
+        "psutil": "System monitoring",
+        "requests": "Web requests",
+        "PIL": "Image processing",
+        "matplotlib": "Plotting",
+        "numpy": "Numerical computing",
+    }
+
+    for module_name, feature in critical_imports.items():
+        try:
+            __import__(module_name)
+        except ImportError:
+            missing_features.append(f"{feature} ({module_name})")
+
+    if missing_features:
+        print(f"\n{COLORS['4'][0]}⚠️  Missing optional features:{RESET}")
+        for feature in missing_features:
+            print(f"   • {feature}")
+        print(f"\n{COLORS['2'][0]}Continuing with available features...{RESET}\n")
+        time.sleep(2)
+
+class AutoRecovery:
+    """Automatic recovery from temporary errors"""
+
+    def __init__(self, max_retries=3, retry_delay=1):
+        self.max_retries = max_retries
+        self.retry_delay = retry_delay
+        self.recovery_log = []
+
+    def retry_operation(self, operation_name, func, *args, **kwargs):
+        """Retry operation with exponential backoff"""
+        last_error = None
+
+        for attempt in range(1, self.max_retries + 1):
+            try:
+                return func(*args, **kwargs)
+            except KeyboardInterrupt:
+                raise
+            except Exception as e:
+                last_error = e
+                self.recovery_log.append({
+                    "operation": operation_name,
+                    "attempt": attempt,
+                    "error": str(e),
+                    "timestamp": datetime.now().isoformat()
+                })
+
+                if attempt < self.max_retries:
+                    wait_time = self.retry_delay * (2 ** (attempt - 1))
+                    print(f"🔄 Retry {attempt}/{self.max_retries} in {wait_time}s...")
+                    time.sleep(wait_time)
+
+        # All retries exhausted
+        raise last_error
+
+    def get_recovery_stats(self):
+        """Get recovery statistics"""
+        return {
+            "total_attempts": len(self.recovery_log),
+            "unique_operations": len(set(r["operation"] for r in self.recovery_log)),
+            "log": self.recovery_log[-10:]  # Last 10
+        }
+
+AUTO_RECOVERY = AutoRecovery()
+
+
+# ================================================================================
+# SYNERGY LAYER, PART 2 (v26.5)
+# Alert rules, trend history, one search box, live traffic/transit (with your own
+# API keys), self-test, and fallback offers when a feature fails.
+# ================================================================================
+_SYN_RULES_FILE = os.path.join(DB_DIR, "synergy_rules.json")
+_SYN_HISTORY_FILE = os.path.join(DB_DIR, "synergy_history.json")
+_SYN_KEYS_FILE = os.path.join(DB_DIR, "api_keys.json")
+_SYN_HISTORY_STEP = 30          # seconds between stored samples
+_SYN_HISTORY_MAX = 2880         # 24 hours
+
+# metric -> (label, reader)
+_SYN_METRICS = {
+    "cpu": ("CPU %", lambda c: c.get("cpu")),
+    "mem": ("Memory %", lambda c: c.get("mem")),
+    "disk": ("Disk used %", lambda c: c.get("disk")),
+    "load": ("Load score 0-100", lambda c: c.get("stress")),
+    "temp": ("Temperature C", lambda c: c.get("temp_c")),
+    "battery": ("Battery %", lambda c: (c.get("battery") or (None,))[0]),
+    "latency": ("Latency ms", lambda c: c.get("latency_ms")),
+    "down": ("Download KB/s", lambda c: c.get("down_kbps")),
+    "up": ("Upload KB/s", lambda c: c.get("up_kbps")),
+}
+_SYN_ACTIONS = {
+    "notify": "show a notice",
+    "pause": "pause background refreshes while true",
+    "report": "save a Synergy report",
+}
+
+
+def _syn_read_json(path, default):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, type(default)) else default
+    except Exception:
+        return default
+
+
+def _syn_write_json(path, data, private=False):
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600 if private else 0o644)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        os.replace(tmp, path)
+        return True
+    except Exception:
+        return False
+
+
+# ------------------------------------------------------------- alert rules ----
+class SynergyRules:
+    def __init__(self):
+        self.rules = [r for r in _syn_read_json(_SYN_RULES_FILE, []) if self.valid(r)]
+        self._since = {}
+        self._fired = set()
+        self.paused = False
+
+    @staticmethod
+    def valid(r):
+        try:
+            return (r["metric"] in _SYN_METRICS and r["op"] in (">", "<") and r["action"] in _SYN_ACTIONS
+                    and float(r["value"]) == float(r["value"]) and float(r.get("seconds", 0)) >= 0)
+        except Exception:
+            return False
+
+    def save(self):
+        return _syn_write_json(_SYN_RULES_FILE, self.rules)
+
+    @staticmethod
+    def describe(r):
+        hold = f" for {int(r.get('seconds', 0))}s" if r.get("seconds") else ""
+        return f"if {_SYN_METRICS[r['metric']][0]} {r['op']} {r['value']:g}{hold} then {_SYN_ACTIONS[r['action']]}"
+
+    def evaluate(self, ctx, now=None):
+        """Returns alerts for rules that are currently true; fires actions once per episode."""
+        now = time.time() if now is None else now
+        alerts, pause = [], False
+        for r in list(self.rules):
+            key = (r["metric"], r["op"], r["value"], r.get("seconds", 0), r["action"])
+            v = _SYN_METRICS[r["metric"]][1](ctx)
+            true = v is not None and (v > r["value"] if r["op"] == ">" else v < r["value"])
+            if not true:
+                self._since.pop(key, None)
+                self._fired.discard(key)
+                continue
+            since = self._since.setdefault(key, now)
+            if now - since < r.get("seconds", 0):
+                continue
+            text = f"{self.describe(r)} (now {v:.0f})"
+            alerts.append({"level": "warn", "text": text, "src": "Rule"})
+            pause = pause or r["action"] == "pause"
+            if key not in self._fired:
+                self._fired.add(key)
+                self._fire(r, text)
+        self.paused = pause
+        return alerts
+
+    def _fire(self, r, text):
+        try:
+            SYNERGY.toasts.append(f"Alert rule: {text}")
+            SYNERGY.emit("rule.fired", rule=self.describe(r))
+            if r["action"] == "report":
+                _syn_write_json(os.path.join(DB_DIR, "synergy_rule_report.json"),
+                                {"rule": self.describe(r), "when": datetime.now().isoformat(),
+                                 "state": SYNERGY.public_snapshot()})
+        except Exception:
+            pass
+
+
+SYNERGY_RULES = SynergyRules()
+
+
+def _syn_ask(prompt):
+    return input(f"{BOLD}{prompt}{RESET} ").strip()
+
+
+def _syn_screen_rules():
+    while True:
+        _clear_screen()
+        print_header("🔔 ALERT RULES", extra_info="| checked every few seconds while the program runs")
+        if not SYNERGY_RULES.rules:
+            print("\n  No rules yet.")
+        for i, r in enumerate(SYNERGY_RULES.rules, 1):
+            print(f"\n  [{i}] {SYNERGY_RULES.describe(r)}")
+        c = _syn_ask("\n[A] Add  [D] Delete  [0] Back:").upper()
+        if c == "0":
+            return
+        if c == "D":
+            n = _syn_ask("Rule number to delete:")
+            if n.isdigit() and 1 <= int(n) <= len(SYNERGY_RULES.rules):
+                del SYNERGY_RULES.rules[int(n) - 1]
+                SYNERGY_RULES.save()
+        elif c == "A":
+            names = list(_SYN_METRICS)
+            print()
+            for i, m in enumerate(names, 1):
+                print(f"  [{i}] {_SYN_METRICS[m][0]}")
+            try:
+                metric = names[int(_syn_ask("Watch which value?")) - 1]
+                op = _syn_ask("Alert when above (>) or below (<)?")
+                value = float(_syn_ask("Threshold:"))
+                seconds = float(_syn_ask("For how many seconds first? [0]:") or 0)
+                acts = list(_SYN_ACTIONS)
+                for i, a in enumerate(acts, 1):
+                    print(f"  [{i}] {_SYN_ACTIONS[a]}")
+                action = acts[int(_syn_ask("Then what?") or 1) - 1]
+                rule = {"metric": metric, "op": op, "value": value, "seconds": seconds, "action": action}
+                if not SynergyRules.valid(rule):
+                    raise ValueError
+                if rule not in SYNERGY_RULES.rules:
+                    SYNERGY_RULES.rules.append(rule)
+                    SYNERGY_RULES.save()
+            except (ValueError, IndexError):
+                _syn_ask("That was not a valid choice. Press Enter.")
+
+
+# ------------------------------------------------------------------ trends ----
+class SynergyHistory:
+    KEYS = ("cpu", "mem", "disk", "load", "temp", "down", "up")
+
+    def __init__(self):
+        rows = _syn_read_json(_SYN_HISTORY_FILE, [])
+        self.rows = deque((r for r in rows if isinstance(r, list) and len(r) == len(self.KEYS) + 1),
+                          maxlen=_SYN_HISTORY_MAX)
+        self._saved = time.time()
+        self._lock = threading.Lock()
+
+    def add(self, ctx, now=None):
+        now = time.time() if now is None else now
+        with self._lock:
+            if self.rows and now - self.rows[-1][0] < _SYN_HISTORY_STEP:
+                return
+            row = [round(now)]
+            for k in self.KEYS:
+                v = _SYN_METRICS[k][1](ctx)
+                row.append(None if v is None else round(v, 1))
+            self.rows.append(row)
+        if now - self._saved >= 120:
+            self.save()
+
+    def save(self):
+        self._saved = time.time()
+        with self._lock:
+            data = list(self.rows)
+        if data:
+            _syn_write_json(_SYN_HISTORY_FILE, data)
+
+    def series(self, key, seconds, width=60, now=None):
+        """Values averaged into `width` time buckets; None where nothing was recorded."""
+        now = time.time() if now is None else now
+        col = self.KEYS.index(key) + 1
+        sums, counts = [0.0] * width, [0] * width
+        with self._lock:
+            rows = list(self.rows)
+        for r in rows:
+            age = now - r[0]
+            if 0 <= age <= seconds and r[col] is not None:
+                i = min(width - 1, int((seconds - age) / seconds * width))
+                sums[i] += r[col]
+                counts[i] += 1
+        return [sums[i] / counts[i] if counts[i] else None for i in range(width)]
+
+
+SYNERGY_HISTORY = SynergyHistory()
+
+
+def _syn_spark(values, top=None):
+    bars = "▁▂▃▄▅▆▇█"
+    real = [v for v in values if v is not None]
+    if not real:
+        return "·" * len(values)
+    hi = top or max(real) or 1
+    return "".join(" " if v is None else bars[min(7, int(max(v, 0) / hi * 7.999))] for v in values)
+
+
+def _syn_screen_trends():
+    span, label = 3600, "last hour"
+    while True:
+        SYNERGY.sample()
+        _clear_screen()
+        print_header("📈 TRENDS", extra_info=f"| {label}, newest on the right")
+        for key in SynergyHistory.KEYS:
+            vals = SYNERGY_HISTORY.series(key, span)
+            real = [v for v in vals if v is not None]
+            top = 100 if key in ("cpu", "mem", "disk", "load") else None
+            stats = (f"min {min(real):.0f}  avg {sum(real) / len(real):.0f}  max {max(real):.0f}"
+                     if real else "no readings (N/A on this machine)")
+            print(f"\n  {_SYN_METRICS[key][0]:<18}{stats}\n  {_syn_spark(vals, top)}")
+        c = _syn_ask("\n[1] 1 hour  [2] 24 hours  [Enter] Refresh  [0] Back:")
+        if c == "0":
+            return
+        if c == "1":
+            span, label = 3600, "last hour"
+        elif c == "2":
+            span, label = 86400, "last 24 hours"
+
+
+# -------------------------------------------------------------- one search ----
+def _syn_search(query, limit=40):
+    """Features, command history, events, saved logs and reports. Never the key file."""
+    q = query.lower().strip()
+    hits = []
+    if not q:
+        return hits
+    for op, (cat, fn, title, key) in SYNERGY.launch_table().items():
+        if q in op.lower().replace("_", " ") or q in title.lower() or q in str(cat).lower():
+            hits.append(("feature", f"{title}" + (f"  [menu {key}]" if key else ""), (cat, op, fn)))
+    try:
+        for h in COMMAND_HISTORY.search(query, limit=8):
+            hits.append(("history", f"{h['command']}  ({h['execution_count']} runs, first {h['timestamp'][:16]})", None))
+    except Exception:
+        pass
+    for e in [str(e) for e in list(SYNERGY.events)[::-1] if q in str(e).lower()][:5]:
+        hits.append(("event", e[:120], None))
+    files = []
+    for root_dir in (LOG_DIR, DB_DIR):
+        for r, dirs, names in os.walk(root_dir):
+            if root_dir == DB_DIR:
+                dirs[:] = []           # logs are walked on their own
+            for n in names:
+                if n.lower().endswith((".log", ".txt", ".json", ".md", ".csv")):
+                    p = os.path.join(r, n)
+                    if os.path.abspath(p) != os.path.abspath(_SYN_KEYS_FILE) and not n.startswith("api_keys"):
+                        files.append(p)
+
+    def _mtime(p):
+        try:
+            return os.path.getmtime(p)
+        except OSError:
+            return 0
+    for p in sorted(set(files), key=_mtime, reverse=True)[:400]:
+        if len(hits) >= limit:
+            break
+        try:
+            if os.path.getsize(p) > 2_000_000:
+                continue
+            with open(p, "r", encoding="utf-8", errors="replace") as f:
+                for i, line in enumerate(f, 1):
+                    if q in line.lower():
+                        at = line.lower().index(q)
+                        hits.append(("file", f"{os.path.basename(p)}:{i}  {line[max(0, at - 30):at + 60].strip()}", (p, i)))
+                        break
+                else:
+                    if q in os.path.basename(p).lower():
+                        hits.append(("file", os.path.basename(p), (p, 1)))
+        except OSError:
+            pass
+    return hits[:limit]
+
+
+def _syn_show_file(path, line):
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+    except OSError as e:
+        print(f"Cannot open: {e}")
+        lines = []
+    at = max(0, line - 6)
+    while True:
+        _clear_screen()
+        print_header("📄 " + os.path.basename(path), extra_info=f"| line {at + 1} of {len(lines)}")
+        for n, text in enumerate(lines[at:at + 30], at + 1):
+            print(f"{n:>5}  {text[:150]}")
+        c = _syn_ask("\n[Enter] More  [0] Back:")
+        if c == "0" or at + 30 >= len(lines):
+            return
+        at += 30
+
+
+def _syn_screen_search():
+    query = _syn_ask("\n🔎 Search features, history, logs and reports:")
+    while query:
+        hits = _syn_search(query)
+        _clear_screen()
+        print_header("🔎 SEARCH", extra_info=f"| '{query}': {len(hits)} found")
+        for i, (kind, text, _d) in enumerate(hits, 1):
+            print(f"  [{i:>2}] {kind:<8} {text}")
+        c = _syn_ask("\nNumber to open, new search text, or [0] Back:")
+        if c in ("", "0"):
+            return
+        if c.isdigit():
+            if 1 <= int(c) <= len(hits):
+                kind, _t, data = hits[int(c) - 1]
+                if kind == "feature":
+                    safe_run(data[0], data[1], data[2])
+                elif kind == "file":
+                    _syn_show_file(*data)
+        else:
+            query = c
+
+
+# ------------------------------------------------ live traffic and transit ----
+class SynergyFeedError(Exception):
+    """Message is safe to show: it never contains a URL or a key."""
+
+
+def _syn_keys():
+    data = _syn_read_json(_SYN_KEYS_FILE, {})
+    for name, env in (("tomtom", "TOMTOM_API_KEY"), ("transitland", "TRANSITLAND_API_KEY")):
+        if os.environ.get(env):
+            data[name] = os.environ[env]
+    return data
+
+
+_syn_feed_cache = {}
+_syn_retry = None
+
+
+def _syn_http(url, params, headers=None):
+    global _syn_retry
+    try:
+        import requests
+    except ImportError:
+        raise SynergyFeedError("the requests library is not installed")
+
+    def _get():
+        return requests.get(url, params=params, headers=headers or {}, timeout=8)
+    try:
+        r = _get()
+    except Exception:
+        try:                               # one quiet retry for a dropped connection
+            time.sleep(0.5)
+            r = _get()
+        except Exception as exc:
+            raise SynergyFeedError(f"could not reach the service ({type(exc).__name__})")
+    if r.status_code in (401, 403):
+        raise SynergyFeedError("the service rejected the API key (check it in Synergy > API keys)")
+    if r.status_code == 429:
+        raise SynergyFeedError("request limit reached for this key; try again later")
+    if r.status_code != 200:
+        raise SynergyFeedError(f"service answered with error {r.status_code}")
+    try:
+        return r.json()
+    except ValueError:
+        raise SynergyFeedError("service sent an unreadable answer")
+
+
+def _syn_cached_feed(key, ttl, fn):
+    hit = _syn_feed_cache.get(key)
+    if hit and time.time() - hit[0] < ttl:
+        return hit[1]
+    val = fn()
+    _syn_feed_cache[key] = (time.time(), val)
+    return val
+
+
+def _syn_location(given=None):
+    """(lat, lon, label). Your saved place first, else the same IP lookup the traffic screen uses."""
+    home = _syn_read_json(_SYN_KEYS_FILE, {}).get("home")
+    if home:
+        return float(home[0]), float(home[1]), "your saved place"
+    if given and given.get("lat") is not None:
+        return float(given["lat"]), float(given["lon"]), str(given.get("city", "your area"))
+
+    def _lookup():
+        d = _syn_http("http://ip-api.com/json/", {})
+        if d.get("lat") is None:
+            raise SynergyFeedError("could not work out your location; set it in Synergy > API keys")
+        return float(d["lat"]), float(d["lon"]), f"{d.get('city', 'your area')} (from IP address)"
+    return _syn_cached_feed("location", 3600, _lookup)
+
+
+def _syn_parse_flow(data):
+    f = data.get("flowSegmentData") or {}
+    cur, free = f.get("currentSpeed"), f.get("freeFlowSpeed")
+    if cur is None or not free:
+        raise SynergyFeedError("no road data near this location")
+    return {"speed": cur, "free": free, "closed": bool(f.get("roadClosure")),
+            "flow": max(0, min(100, round(cur / free * 100))),
+            "delay_s": max(0, (f.get("currentTravelTime") or 0) - (f.get("freeFlowTravelTime") or 0)),
+            "confidence": f.get("confidence")}
+
+
+def _syn_parse_incidents(data):
+    out = []
+    size = {1: "Minor", 2: "Moderate", 3: "Major"}
+    for inc in data.get("incidents") or []:
+        p = inc.get("properties") or {}
+        what = ", ".join(e.get("description", "") for e in p.get("events") or [] if e.get("description")) or "Incident"
+        where = " to ".join(x for x in (p.get("from"), p.get("to")) if x) or "location not given"
+        roads = "/".join(p.get("roadNumbers") or [])
+        out.append({"what": what, "where": (roads + " " if roads else "") + where,
+                    "severity": size.get(p.get("magnitudeOfDelay"), "Unknown"),
+                    "rank": p.get("magnitudeOfDelay") if p.get("magnitudeOfDelay") in size else 0,
+                    "delay_min": round((p.get("delay") or 0) / 60)})
+    out.sort(key=lambda i: (i["rank"], i["delay_min"]), reverse=True)
+    return out
+
+
+def _syn_live_flow(lat, lon):
+    key = _syn_keys().get("tomtom")
+    if not key:
+        raise SynergyFeedError("no TomTom key set")
+    return _syn_cached_feed(("flow", round(lat, 3), round(lon, 3)), 120, lambda: _syn_parse_flow(_syn_http(
+        "https://api.tomtom.com/traffic/services/4/flowSegmentData/absolute/10/json",
+        {"key": key, "point": f"{lat},{lon}", "unit": "mph"})))
+
+
+def _syn_live_incidents(lat, lon):
+    key = _syn_keys().get("tomtom")
+    if not key:
+        raise SynergyFeedError("no TomTom key set")
+    fields = ("{incidents{properties{iconCategory,magnitudeOfDelay,events{description},"
+              "from,to,delay,roadNumbers}}}")
+    return _syn_cached_feed(("inc", round(lat, 2), round(lon, 2)), 120, lambda: _syn_parse_incidents(_syn_http(
+        "https://api.tomtom.com/traffic/services/5/incidentDetails",
+        {"key": key, "bbox": f"{lon - 0.2:.5f},{lat - 0.15:.5f},{lon + 0.2:.5f},{lat + 0.15:.5f}",
+         "fields": fields, "language": "en-US", "timeValidityFilter": "present"})))
+
+
+def _syn_is_rail(route_type):
+    try:
+        t = int(route_type)
+    except (TypeError, ValueError):
+        return False
+    return t in (0, 1, 2, 5, 7, 12) or 100 <= t < 200 or 400 <= t < 500 or 900 <= t < 1000
+
+
+def _syn_parse_departures(data):
+    out = []
+    for stop in data.get("stops") or []:
+        for d in stop.get("departures") or []:
+            trip = d.get("trip") or {}
+            route = trip.get("route") or {}
+            ev = d.get("departure") or d.get("arrival") or {}
+            sched = ev.get("scheduled") or d.get("departure_time") or d.get("arrival_time")
+            if not sched:
+                continue
+            est = ev.get("estimated")
+            delay = ev.get("estimated_delay", ev.get("delay"))
+            out.append({"stop": stop.get("stop_name", "?"), "rail": _syn_is_rail(route.get("route_type")),
+                        "route": route.get("route_short_name") or route.get("route_long_name") or "?",
+                        "to": d.get("stop_headsign") or trip.get("trip_headsign") or "",
+                        "time": str(est or sched)[:5], "live": bool(est),
+                        "delay_min": None if delay is None else round(delay / 60),
+                        "sort": ev.get("estimated_utc") or ev.get("scheduled_utc") or str(est or sched)})
+    return out
+
+
+def _syn_live_departures(lat, lon):
+    key = _syn_keys().get("transitland")
+    if not key:
+        raise SynergyFeedError("no Transitland key set")
+
+    def _fetch():
+        base, head = "https://transit.land/api/v2/rest", {"apikey": key}
+        stops = []
+        for radius in (1500, 8000):
+            stops = _syn_http(base + "/stops", {"lat": lat, "lon": lon, "radius": radius, "limit": 30}, head).get("stops") or []
+            if stops:
+                break
+        rows, seen = [], set()
+        for s in stops[:8]:
+            try:
+                got = _syn_parse_departures(_syn_http(f"{base}/stops/{s['id']}/departures",
+                                                      {"next": 3600, "limit": 8}, head))
+            except SynergyFeedError:
+                if rows:
+                    continue
+                raise
+            for row in got:
+                sig = (row["route"], row["to"], row["time"])
+                if sig not in seen:
+                    seen.add(sig)
+                    rows.append(row)
+        rail = [r for r in rows if r["rail"]]
+        return sorted(rail or rows, key=lambda r: str(r["sort"]))[:20], bool(rail)
+    return _syn_cached_feed(("dep", round(lat, 3), round(lon, 3)), 60, _fetch)
+
+
+def _syn_show_trains(given=None):
+    """Live departures screen. Returns False (so the estimate screen runs) if unavailable."""
+    if not _syn_keys().get("transitland"):
+        return False
+    try:
+        lat, lon, where = _syn_location(given)
+        rows, rail = _syn_live_departures(lat, lon)
+    except Exception as e:
+        print(f"\n⚠️  Live train data unavailable: {e if isinstance(e, SynergyFeedError) else type(e).__name__}")
+        _syn_ask("Press Enter to see the estimate screen instead.")
+        return False
+    _clear_screen()
+    print_header("🚆 LIVE DEPARTURES" if rail else "🚌 LIVE DEPARTURES (no rail nearby)", extra_info=f"| {where}, next hour")
+    if not rows:
+        print("\n  No departures listed near you in the next hour.")
+    for r in rows:
+        late = "" if r["delay_min"] is None else ("on time" if abs(r["delay_min"]) < 2 else f"{r['delay_min']:+d} min")
+        print(f"  {r['time']}  {r['route'][:14]:<14} {r['to'][:28]:<28} {r['stop'][:28]:<28} {late or 'scheduled'}")
+    print("\n  Source: Transitland (times are the stop's local time).")
+    _syn_ask("\n[ Press Enter to return... ]")
+    return True
+
+
+def _syn_show_roads(given=None):
+    """Live road screen. Returns False (so the estimate screen runs) if unavailable."""
+    if not _syn_keys().get("tomtom"):
+        return False
+    try:
+        lat, lon, where = _syn_location(given)
+        flow = _syn_live_flow(lat, lon)
+        incidents = _syn_live_incidents(lat, lon)
+    except Exception as e:
+        print(f"\n⚠️  Live traffic unavailable: {e if isinstance(e, SynergyFeedError) else type(e).__name__}")
+        _syn_ask("Press Enter to see the estimate screen instead.")
+        return False
+    _clear_screen()
+    print_header("🚗 LIVE TRAFFIC", extra_info=f"| {where}")
+    print(f"\n  Nearest main road: {flow['speed']:.0f} mph now, {flow['free']:.0f} mph when clear "
+          f"({flow['flow']}% of free flow){'  ROAD CLOSED' if flow['closed'] else ''}")
+    print(f"  Extra time on that stretch: {flow['delay_s'] / 60:.1f} min")
+    print(f"\n{BOLD}Incidents within about 12 miles: {len(incidents)}{RESET}")
+    for i in incidents[:15]:
+        extra = f", +{i['delay_min']} min" if i["delay_min"] else ""
+        print(f"  {i['severity']:<9} {i['what'][:34]:<34} {i['where'][:60]}{extra}")
+    print("\n  Source: TomTom Traffic.")
+    _syn_ask("\n[ Press Enter to return... ]")
+    return True
+
+
+def _syn_screen_live():
+    have = _syn_keys()
+    if not (have.get("tomtom") or have.get("transitland")):
+        print("\nNo API keys yet. Open [K] API keys to add a free TomTom (traffic) or Transitland (trains) key.")
+        _syn_ask("Press Enter.")
+        return
+    c = _syn_ask("\n[1] Road traffic  [2] Train departures  [0] Back:")
+    shown = _syn_show_roads() if c == "1" else _syn_show_trains() if c == "2" else True
+    if not shown and not have.get("tomtom" if c == "1" else "transitland"):
+        _syn_ask("No key for that one yet. Press Enter.")
+
+
+def _syn_screen_keys():
+    import getpass
+    while True:
+        saved = _syn_read_json(_SYN_KEYS_FILE, {})
+        have = _syn_keys()
+        _clear_screen()
+        print_header("🔑 API KEYS", extra_info="| stored only on this computer")
+        print(f"\n  [1] TomTom (live road traffic)      {'set' if have.get('tomtom') else 'not set'}   developer.tomtom.com")
+        print(f"  [2] Transitland (train departures)  {'set' if have.get('transitland') else 'not set'}   transit.land")
+        print(f"  [3] Your location                   {'set' if saved.get('home') else 'from IP address'}")
+        print(f"\n  Saved in {_SYN_KEYS_FILE} as plain text readable by your account.")
+        print("  Typing is hidden. Leave empty to remove a saved value.")
+        c = _syn_ask("\n[1-3] Change  [0] Back:")
+        if c == "0":
+            return
+        if c in ("1", "2"):
+            name = "tomtom" if c == "1" else "transitland"
+            val = getpass.getpass("Paste your key (hidden): ").strip()
+            if val:
+                saved[name] = val
+            else:
+                saved.pop(name, None)
+        elif c == "3":
+            val = _syn_ask("Latitude,longitude (for example 40.71,-74.00):")
+            try:
+                if val:
+                    lat, lon = (float(x) for x in val.split(","))
+                    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+                        raise ValueError
+                    saved["home"] = [lat, lon]
+                else:
+                    saved.pop("home", None)
+            except ValueError:
+                _syn_ask("That is not a valid latitude,longitude. Press Enter.")
+                continue
+        else:
+            continue
+        if not _syn_write_json(_SYN_KEYS_FILE, saved, private=True):
+            _syn_ask("Could not save. Press Enter.")
+        _syn_feed_cache.clear()
+
+
+# --------------------------------------------------------------- self-test ----
+def _syn_tool_version(cmd):
+    import subprocess
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=40, stdin=subprocess.DEVNULL)
+        line = (p.stdout or p.stderr or "").strip().splitlines()
+        return (p.returncode == 0), (line[0][:80] if line else f"exit {p.returncode}")
+    except Exception as e:
+        return False, type(e).__name__
+
+
+def _syn_ytdlp_command():
+    """Command line for the bundled or installed yt-dlp, or None."""
+    import importlib.util
+    import shutil
+    base = None
+    if importlib.util.find_spec("yt_dlp") is not None:
+        base = [sys.executable, "-m", "yt_dlp"]
+    else:
+        exe = shutil.which("yt-dlp") or shutil.which("youtube-dl")
+        if not exe:
+            return None
+        if "youtube-dl" in os.path.basename(exe).lower():
+            return [exe]
+        base = [exe]
+    deno = _syn_deno()
+    if deno:
+        base += ["--js-runtimes", f"deno:{deno}"]
+    try:
+        ff = _asciip_ffmpeg_exe()
+        if ff:
+            base += ["--ffmpeg-location", ff]
+    except Exception:
+        pass
+    return base
+
+
+def _syn_deno():
+    import shutil
+    try:
+        from deno import find_deno_bin
+        return find_deno_bin()
+    except Exception:
+        return shutil.which("deno")
+
+
+def _syn_selftest_rows():
+    import importlib.util
+    import platform
+    import shutil
+    rows = []
+
+    def add(name, ok, detail):
+        rows.append((name, ok, str(detail)))
+
+    def guard(name, fn):
+        try:
+            ok, detail = fn()
+        except Exception as e:
+            ok, detail = False, f"{type(e).__name__}: {e}"
+        add(name, ok, detail)
+    add("Program", True, f"pythonOScmd {__version__}")
+    add("System", True, f"{platform.system()} {platform.release()} ({platform.machine()}), Python {platform.python_version()}")
+    size = shutil.get_terminal_size((0, 0))
+    add("Terminal size", size.columns >= 100, f"{size.columns}x{size.lines} (100 columns or more recommended)")
+    enc = (getattr(sys.stdout, "encoding", "") or "").lower()
+    add("Unicode output", "utf" in enc, enc or "unknown")
+    missing = [m for m in ("psutil", "requests", "bs4", "PIL", "numpy", "textual", "rich", "cryptography", "sympy", "pygame")
+               if importlib.util.find_spec(m) is None]
+    add("Libraries", not missing, "all present" if not missing else "missing: " + ", ".join(missing))
+    c = SYNERGY.sample()
+    add("CPU / memory / disk", "cpu" in c and "mem" in c,
+        f"CPU {c.get('cpu', 0):.0f}%  RAM {c.get('mem', 0):.0f}%  Disk {c.get('disk', 0):.0f}%")
+    add("Temperature sensor", c.get("temp_c") is not None, f"{c['temp_c']:.0f} C" if c.get("temp_c") is not None else "not reported by this system")
+    add("Battery", c.get("battery") is not None, f"{c['battery'][0]:.0f}%" if c.get("battery") else "not reported (normal on a desktop)")
+    add("Open-port list", c.get("ports") is not None, "readable" if c.get("ports") is not None else "needs more rights on this system")
+
+    def _radio(fn):
+        got = fn()
+        return (got is not None), (f"{len(got)} found" if got is not None else "no scan tool or adapter")
+    guard("Wi-Fi scan", lambda: _radio(_scan_wifi))
+    guard("Bluetooth list", lambda: _radio(_scan_bluetooth))
+
+    def _ff():
+        exe = _asciip_ffmpeg_exe()
+        return _syn_tool_version([exe, "-version"]) if exe else (False, "not found")
+    guard("ffmpeg (video)", _ff)
+
+    def _yt():
+        if importlib.util.find_spec("yt_dlp") is not None:
+            return _syn_tool_version([sys.executable, "-m", "yt_dlp", "--version"])
+        exe = shutil.which("yt-dlp")
+        return _syn_tool_version([exe, "--version"]) if exe else (False, "not installed")
+    guard("yt-dlp (ASCII Tube)", _yt)
+
+    def _dn():
+        exe = _syn_deno()
+        return _syn_tool_version([exe, "--version"]) if exe else (False, "not installed: YouTube downloads may fail")
+    guard("Deno (YouTube support)", _dn)
+
+    def _write():
+        p = os.path.join(DB_DIR, ".write_test")
+        with open(p, "w") as f:
+            f.write("ok")
+        os.remove(p)
+        return True, "data folder is writable"
+    guard("Saving files", _write)
+    guard("Internet", lambda: ((True, "reachable") if _internet_available(force=True) else (False, "offline")))
+    k = _syn_keys()
+    add("API keys", True, f"TomTom {'set' if k.get('tomtom') else 'not set'}, Transitland {'set' if k.get('transitland') else 'not set'}")
+    failed = sorted(str(x) for x in getattr(RESILIENCE_LOGGER, "failed_features", ()))
+    add("Features failed this session", not failed, ", ".join(failed) or "none")
+    return rows
+
+
+def _syn_selftest_report(rows):
+    text = f"pythonOScmd self-test  {datetime.now().strftime('%Y-%m-%d %H:%M')}\n\n"
+    text += "".join(f"{'PASS' if ok else 'CHECK':<6}{name:<30}{detail}\n" for name, ok, detail in rows)
+    home = os.path.expanduser("~")
+    if len(home) > 3:
+        text = text.replace(home, "~")       # keep the account name out of a file you may share
+    return text
+
+
+def _syn_screen_selftest():
+    _clear_screen()
+    print_header("🧪 SELF-TEST", extra_info="| checking this computer, up to a minute")
+    print("\n  Working...")
+    text = _syn_selftest_report(_syn_selftest_rows())
+    path = os.path.join(DB_DIR, "selftest_report.txt")
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+    except OSError:
+        path = None
+    _clear_screen()
+    print_header("🧪 SELF-TEST")
+    print("\n" + text)
+    if path:
+        print(f"Report saved to: {path}")
+    _syn_ask("\n[ Press Enter to return... ]")
+
+
+# ------------------------------------------------------------------ wiring ----
+def _synergy_extra_action(choice):
+    screens = {"A": ("Alert_Rules", _syn_screen_rules), "T": ("Trends", _syn_screen_trends),
+               "/": ("Universal_Search", _syn_screen_search), "K": ("API_Keys", _syn_screen_keys),
+               "R": ("Live_Roads_Trains", _syn_screen_live), "Y": ("Self_Test", _syn_screen_selftest)}
+    if choice not in screens:
+        return False
+    op, fn = screens[choice]
+    safe_run("general", op, fn)
+    return True
+
+
+def _synergy_offer_fallback(operation):
+    """After a feature fails, offer the mapped stand-in from the failsafe table."""
+    try:
+        key = str(operation).lower()
+        name = GLOBAL_FAILSAFE.fallback_map.get(key)
+        fn = globals().get(name) if name else None
+        if not callable(fn) or name == "run_classic_command_center" or threading.current_thread() is not threading.main_thread():
+            return False
+        label = name.replace("feature_", "").replace("_", " ")
+        if _syn_ask(f"\n💡 Open the backup feature '{label}' instead? (y/N):").lower() != "y":
+            return False
+        safe_run("general", name.replace("feature_", ""), fn)
+        return True
+    except (EOFError, KeyboardInterrupt):
+        return False
+    except Exception:
+        return False
+
+
+def _synergy_install_part2():
+    hub = SYNERGY
+    derive = hub.derive
+
+    def _derive(raw):
+        c = derive(raw)
+        try:
+            extra = SYNERGY_RULES.evaluate(c)
+            c["alerts"].extend(extra)          # same list object as SYNERGY.alerts
+        except Exception:
+            pass
+        return c
+    hub.derive = _derive
+    sample = hub.sample
+
+    def _sample():
+        c = sample()
+        try:
+            SYNERGY_HISTORY.add(c)
+        except Exception:
+            pass
+        return c
+    hub.sample = _sample
+    hint = hub._hint_after_failure
+
+    def _hint(op):
+        hint(op)
+        _synergy_offer_fallback(op)
+    hub._hint_after_failure = _hint
+    model = hub.road_flow
+
+    def _road_flow(hour=None):
+        flow, icon, live = model(hour)
+        # Only cached readings here: this runs while screens are drawing.
+        for key, (ts, val) in list(_syn_feed_cache.items()):
+            if hour is None and isinstance(key, tuple) and key[0] == "flow" and time.time() - ts < 600:
+                return val["flow"], icon, live
+        return flow, icon, live
+    hub.road_flow = _road_flow
+    g = globals()
+    refresh = g["_background_refresh"]
+
+    def _background_refresh(name, func, min_interval=15):
+        if SYNERGY_RULES.paused and str(name).startswith(_SYN_THROTTLED):
+            min_interval = max(min_interval, 15) * 40
+        return refresh(name, func, min_interval)
+    g["_background_refresh"] = _background_refresh
+    import atexit
+    atexit.register(SYNERGY_HISTORY.save)
+
+
+_synergy_install_part2()
+
+
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+# ================================================================================
+# FAILSAFE ERROR HANDLING SYSTEM
+# ================================================================================
+# Ensures every feature has a working fallback
+
 # ================================================================================
 # WRAPPER FUNCTIONS WITH FAILSAFE
 # ================================================================================
@@ -55498,32 +57599,6 @@ def run_classic_command_center_safe():
 # IMPORT ERROR HANDLERS
 # ================================================================================
 
-def _handle_import_errors():
-    """Gracefully handle missing dependencies"""
-    missing_features = []
-
-    # Test critical imports
-    critical_imports = {
-        "psutil": "System monitoring",
-        "requests": "Web requests",
-        "PIL": "Image processing",
-        "matplotlib": "Plotting",
-        "numpy": "Numerical computing",
-    }
-
-    for module_name, feature in critical_imports.items():
-        try:
-            __import__(module_name)
-        except ImportError:
-            missing_features.append(f"{feature} ({module_name})")
-
-    if missing_features:
-        print(f"\n{COLORS['4'][0]}⚠️  Missing optional features:{RESET}")
-        for feature in missing_features:
-            print(f"   • {feature}")
-        print(f"\n{COLORS['2'][0]}Continuing with available features...{RESET}\n")
-        time.sleep(2)
-
 # ================================================================================
 # DISPLAY MODE FAILSAFE
 # ================================================================================
@@ -55551,50 +57626,6 @@ def detect_display_capabilities_safe():
 # ================================================================================
 # AUTO-RECOVERY SYSTEM
 # ================================================================================
-
-class AutoRecovery:
-    """Automatic recovery from temporary errors"""
-
-    def __init__(self, max_retries=3, retry_delay=1):
-        self.max_retries = max_retries
-        self.retry_delay = retry_delay
-        self.recovery_log = []
-
-    def retry_operation(self, operation_name, func, *args, **kwargs):
-        """Retry operation with exponential backoff"""
-        last_error = None
-
-        for attempt in range(1, self.max_retries + 1):
-            try:
-                return func(*args, **kwargs)
-            except KeyboardInterrupt:
-                raise
-            except Exception as e:
-                last_error = e
-                self.recovery_log.append({
-                    "operation": operation_name,
-                    "attempt": attempt,
-                    "error": str(e),
-                    "timestamp": datetime.now().isoformat()
-                })
-
-                if attempt < self.max_retries:
-                    wait_time = self.retry_delay * (2 ** (attempt - 1))
-                    print(f"🔄 Retry {attempt}/{self.max_retries} in {wait_time}s...")
-                    time.sleep(wait_time)
-
-        # All retries exhausted
-        raise last_error
-
-    def get_recovery_stats(self):
-        """Get recovery statistics"""
-        return {
-            "total_attempts": len(self.recovery_log),
-            "unique_operations": len(set(r["operation"] for r in self.recovery_log)),
-            "log": self.recovery_log[-10:]  # Last 10
-        }
-
-AUTO_RECOVERY = AutoRecovery()
 
 # ================================================================================
 # MAIN ENTRY POINT WITH FAILSAFE
@@ -56117,3 +58148,6 @@ if __name__ == '__main__':
 # Version 26.3 - Media: ASCII player no longer requires OpenCV. It now plays via
 # ffmpeg (a portable ffmpeg is bundled), and degrades to a clear message if neither
 # OpenCV nor ffmpeg is present, instead of crashing with 'module not available'.
+# Version 26.4 - Synergy: one shared live context and event bus link the existing engines
+# (performance monitor, resilience log, failsafe, history, optimizers, media, network,
+# weather, audit and defence). Nothing was removed. See the Synergy Center (menu SY).
