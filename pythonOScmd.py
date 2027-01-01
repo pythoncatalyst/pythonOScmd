@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """pythonOScmd - Unified Terminal Operating System."""
 
-__version__ = "27.1"  # v27.1: corrected download/install subsystem + shared installer
+__version__ = "27.2"  # v27.2: every menu installer uses one checked install path
 __all__ = ["PythonOSCore", "setup_logger", "initialize_core", "run_pytextos", "run_classic_command_center", "extract_embedded_files"]
 
 ################################################################################
@@ -11,7 +11,7 @@ __all__ = ["PythonOSCore", "setup_logger", "initialize_core", "run_pytextos", "r
 # Author: Ahmed Sayyed
 # Incantation: "By the power of Python, I summon forth the Terminal OS! Let it be a realm of endless possibilities, where code and creativity intertwine. May it run with the speed of light and the wisdom of ages. So mote it be!"
 # Incantation: "Dragonclaw Suche Orangatang DiluteChimp Crypto Washington Adam Religion Precession Python Terminal OS.
-# Version: pythonOScmd27.1
+# Version: pythonOScmd27.2
 # Description: Terminal OS with monitoring, security tools, media capabilities, Communitatio Pen and Defence tools.
 # What if the OS can be like a game and a learning experience Like a terminal-based T.V. with all the features you could want?
 # TABLE OF CONTENTS:
@@ -638,6 +638,13 @@ def _mk_requests_shim():
     exc.HTTPError = HTTPError
     exc.ConnectionError = ConnectionError
     exc.Timeout = Timeout
+    for _name, _base in (("SSLError", ConnectionError), ("ProxyError", ConnectionError),
+                         ("ConnectTimeout", Timeout), ("ReadTimeout", Timeout),
+                         ("InvalidURL", RequestException), ("MissingSchema", RequestException),
+                         ("TooManyRedirects", RequestException), ("ChunkedEncodingError", RequestException),
+                         ("ContentDecodingError", RequestException), ("JSONDecodeError", RequestException)):
+        setattr(exc, _name, type(_name, (_base,), {}))
+        setattr(mod, _name, getattr(exc, _name))
 
     class Response:
         def __init__(self, content=b"", status=0, url="", headers=None):
@@ -10608,8 +10615,7 @@ def boot_loader():
         if choice == 'y':
             print(f"🚀 Installing display libraries: {missing_display}...")
             try:
-                subprocess.check_call([sys.executable, "-m", "pip", "install", *missing_display],
-                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                _syn_check([sys.executable, "-m", "pip", "install", *missing_display])
                 print("✅ Display libraries installed successfully!\n")
                 missing.difference_update(missing_display)
                 time.sleep(1)
@@ -13716,26 +13722,11 @@ class UniversalInstallManager:
             self._log_install(tool_name, install_cmd, False, msg)
             return False
 
-        # Check if needs privilege escalation
-        needs_root = any(x in install_cmd for x in ["sudo", "apt", "dnf", "pacman", "apk"])
-        if needs_root:
-            install_cmd = self._get_sudo_prefix(require_root=True) + install_cmd
-
-        print(f"\033[96m[→] Installing {tool_name}: {install_cmd[:80]}...\033[0m")
-
+        print(f"\033[96m[\u2192] Installing {tool_name}: {install_cmd[:80]}...\033[0m")
 
         try:
-            _ip_argv = _syn_split(install_cmd)
-            if _ip_argv:
-                _ip_r = _run_cmd_capture(_ip_argv, shell=False, timeout=1800)
-                result = 0 if getattr(_ip_r, "returncode", 1) == 0 else (getattr(_ip_r, "returncode", 1) or 1)
-                if result != 0:
-                    _ip_tail = _syn_tail(_ip_r)
-                    if _ip_tail:
-                        print(_ip_tail)
-            else:
-                result = 1
-            success = result == 0
+            success = _syn_install_cmd(install_cmd)
+            result = 0 if success else 1
             msg = f"Installation {'succeeded' if success else 'failed with code ' + str(result)}"
             self._log_install(tool_name, install_cmd, success, msg)
             return success
@@ -13900,8 +13891,7 @@ def safe_run_dashboard(dashboard_func, *args, fallback_func=None, **kwargs):
             if choice == 'y':
                 print("🚀 Installing display libraries...")
                 try:
-                    subprocess.check_call([sys.executable, "-m", "pip", "install", "--upgrade", "textual", "rich", "pygments"],
-                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    _syn_check([sys.executable, "-m", "pip", "install", "--upgrade", "textual", "rich", "pygments"])
                     print("✅ Display libraries installed. Please restart the application.\n")
                     time.sleep(2)
                 except Exception as install_error:
@@ -17948,7 +17938,7 @@ def feature_meshtastic_app():
         print("Attempting to install Meshtastic dependencies via pip...")
         import subprocess, sys
         try:
-            subprocess.check_call([sys.executable, "-m", "pip", "install", "--upgrade", "meshtastic"])
+            _syn_check([sys.executable, "-m", "pip", "install", "--upgrade", "meshtastic"])
             import meshtastic
             import meshtastic.serial_interface
             from meshtastic.mesh_interface import MeshInterface
@@ -23626,7 +23616,7 @@ def feature_pihole_management():
         print("Running automated installer...")
         install = input("Continue? [y/n]: ").strip().lower()
         if install == 'y':
-            os.system("curl -sSL https://install.pi-hole.net | bash")
+            _syn_install_cmd("curl -sSL https://install.pi-hole.net | bash")
     elif choice == '2':
         if pihole_installed:
             os.system("pihole status")
@@ -23833,11 +23823,11 @@ def feature_vpn_management():
 
     if choice == '1':
         print(f"\n{COLORS['2'][0]}WireGuard Installation...{RESET}")
-        os.system("sudo apt-get update && sudo apt-get install -y wireguard wireguard-tools")
+        _syn_install_cmd("sudo apt-get update && sudo apt-get install -y wireguard wireguard-tools")
         defence_ai.analyze_threat('SECURITY', 'LOW', 'WireGuard VPN installed')
     elif choice == '2':
         print(f"\n{COLORS['2'][0]}OpenVPN Installation...{RESET}")
-        os.system("sudo apt-get install -y openvpn openvpn-easy-rsa")
+        _syn_install_cmd("sudo apt-get install -y openvpn easy-rsa")
         defence_ai.analyze_threat('SECURITY', 'LOW', 'OpenVPN installed')
     elif choice == '3':
         print(f"\n{COLORS['2'][0]}VPN Status:{RESET}")
@@ -23860,7 +23850,7 @@ def feature_adblocker_setup():
 
     if choice == '1':
         print(f"\n{COLORS['2'][0]}Installing Pi-hole...{RESET}")
-        os.system("curl -sSL https://install.pi-hole.net | bash 2>/dev/null || echo 'Pi-hole installation skipped'")
+        _syn_install_cmd("curl -sSL https://install.pi-hole.net | bash 2>/dev/null || echo 'Pi-hole installation skipped'")
         defence_ai.analyze_threat('SECURITY', 'LOW', 'Pi-hole ad blocker configured')
     elif choice == '2':
         print(f"\n{COLORS['2'][0]}AdGuard Home setup:{RESET}")
@@ -24143,7 +24133,7 @@ def feature_social_analyzer():
         if install == 'y':
             try:
                 print("Installing Social Analyzer via pip into local data folder...")
-                subprocess.check_call([
+                _syn_check([
                     sys.executable, "-m", "pip", "install", "--upgrade",
                     "social-analyzer", "--target", social_dir
                 ])
@@ -24235,10 +24225,7 @@ def _install_sherlock() -> bool:
             print(f"🛠️  package manager install failed: {e}")
     # pip fallback – run with capture so we can read stderr messages
     try:
-        res = subprocess.run(
-            [sys.executable, "-m", "pip", "install", "sherlock-project"],
-            capture_output=True, text=True, check=True
-        )
+        _syn_check([sys.executable, "-m", "pip", "install", "sherlock-project"])
         return True
     except subprocess.CalledProcessError as e:
         output = e.stderr or e.stdout or str(e)
@@ -24252,7 +24239,7 @@ def _install_sherlock() -> bool:
             try:
                 subprocess.check_call([sys.executable, "-m", "venv", venv_dir])
                 pipexe = os.path.join(venv_dir, "bin", "pip")
-                subprocess.check_call([pipexe, "install", "sherlock-project"])
+                _syn_check([pipexe, "install", "sherlock-project"])
                 print(f"✅ Sherlock installed into virtualenv {venv_dir}")
                 # add virtualenv bin to PATH for current session
                 os.environ["PATH"] = os.path.join(venv_dir, "bin") + os.pathsep + os.environ.get("PATH","")
@@ -24360,13 +24347,6 @@ def _pip_install_cmds(packages):
 
 
 # --- SAFE INSTALLER (handles PEP 668 / externally-managed envs) ---
-def _parse_pip_packages_from_cmd(cmd: str):
-    import shlex
-    tokens = shlex.split(cmd)
-    if 'install' in tokens:
-        idx = tokens.index('install')
-        return [t for t in tokens[idx+1:] if not t.startswith('-')]
-    return []
 
 
 def _run_cmd_capture(cmd, shell=False, timeout=900):
@@ -24423,7 +24403,7 @@ def _attempt_system_pkg_install(package: str) -> bool:
             chk = _run_cmd_capture(['apt-cache', 'show', cand])
             if chk.returncode == 0 and chk.stdout:
                 print(f"🔁 Found OS package '{cand}' — installing with apt...")
-                inst = _run_cmd_capture(['sudo', 'apt-get', 'install', '-y', cand])
+                inst = _syn_sp(['sudo', 'apt-get', 'install', '-y', cand])
                 if inst.returncode == 0:
                     return True
         return False
@@ -24433,7 +24413,7 @@ def _attempt_system_pkg_install(package: str) -> bool:
         for cand in candidates:
             chk = _run_cmd_capture(['dnf', 'info', cand])
             if chk.returncode == 0 and 'Available Packages' in (chk.stdout or ''):
-                inst = _run_cmd_capture(['sudo', 'dnf', 'install', '-y', cand])
+                inst = _syn_sp(['sudo', 'dnf', 'install', '-y', cand])
                 if inst.returncode == 0:
                     return True
         return False
@@ -24443,7 +24423,7 @@ def _attempt_system_pkg_install(package: str) -> bool:
         for cand in candidates:
             chk = _run_cmd_capture(['pacman', '-Si', cand])
             if chk.returncode == 0:
-                inst = _run_cmd_capture(['sudo', 'pacman', '-S', '--noconfirm', cand])
+                inst = _syn_sp(['sudo', 'pacman', '-S', '--noconfirm', cand])
                 if inst.returncode == 0:
                     return True
         return False
@@ -24464,7 +24444,7 @@ def _attempt_system_pkg_install(package: str) -> bool:
             # brew package names vary widely — only try the direct package name
             chk = _run_cmd_capture(['brew', 'info', cand])
             if chk.returncode == 0:
-                inst = _run_cmd_capture(['brew', 'install', cand])
+                inst = _syn_sp(['brew', 'install', cand])
                 if inst.returncode == 0:
                     return True
         return False
@@ -26699,7 +26679,7 @@ def feature_tui_tools():
                 print(f"No install command available for {os_key}")
                 return False
             print(f"\n{COLORS['4'][0]}Installing {tool['name']}...{RESET}")
-            success = os.system(cmd) == 0
+            success = _syn_install_cmd(cmd)
 
         if success:
             try:
@@ -27546,6 +27526,9 @@ def feature_download_center():
             print(f"{COLORS['1'][0]}No installation command available for {os_target}{RESET}")
             return False
 
+        commands_list = [install_cmd] if isinstance(install_cmd, str) else list(install_cmd)
+        install_cmd = " && ".join(commands_list)
+
         # Check if credentials are needed
         needs_auth = any(x in install_cmd.lower() for x in ["--user", "--password", "--token", "--auth"])
 
@@ -27579,22 +27562,12 @@ def feature_download_center():
                     print(f"{COLORS['1'][0]}No credentials stored. Add them in Credential Manager first.{RESET}")
 
         # Execute install command
-        print(f"\n{BOLD}📥 Executing:{RESET} {install_cmd[:80]}...")
-        # If this is a pip-style command, parse package names and use safe installer (handles PEP 668)
-        if ' -m pip ' in install_cmd or 'pip install' in install_cmd:
-            pkgs = _parse_pip_packages_from_cmd(install_cmd)
-            ok = True
-            if pkgs:
-                for pkg in pkgs:
-                    if not safe_install_package(pkg):
-                        ok = False
-                        break
-            else:
-                r = _run_cmd_capture(install_cmd, shell=True)
-                ok = (r.returncode == 0)
+        shown = " && ".join(commands_list)
+        print(f"\n{BOLD}\U0001F4E5 Executing:{RESET} {shown[:80]}...")
+        if install_cmd == shown:
+            ok = _syn_run_catalog_commands(commands_list)
         else:
-            r = _run_cmd_capture(install_cmd, shell=True)
-            ok = (r.returncode == 0)
+            ok = _syn_install_cmd(install_cmd, shown=shown)
 
         if ok:
             print(f"{COLORS['2'][0]}✓ Installation succeeded{RESET}")
@@ -32286,7 +32259,7 @@ def launch_bpytop_monitor():
         if install == 'y':
             print(f"\n{COLORS['6'][0]}📥 Installing bpytop...{RESET}\n")
             try:
-                subprocess.call([sys.executable, "-m", "pip", "install", "bpytop", "--upgrade"])
+                _syn_check([sys.executable, "-m", "pip", "install", "bpytop", "--upgrade"])
                 print(f"\n{COLORS['2'][0]}✅ Bpytop installed successfully!{RESET}")
                 print(f"{COLORS['2'][0]}Launch it again from Enhanced Display Mode (Option U > Option 1){RESET}")
             except Exception as e:
@@ -35250,16 +35223,16 @@ def feature_terminal_trove():
             print(f"\n  \U0001f50e No build command in scraped instructions — auto-detecting...")
             if os.path.isfile(os.path.join(cwd, "Cargo.toml")) and shutil.which("cargo"):
                 print(f"  \U0001f4e6 Detected Cargo.toml → cargo install --path .")
-                subprocess.run(["cargo", "install", "--path", "."], cwd=cwd)
+                _syn_sp(["cargo", "install", "--path", "."], cwd=cwd)
             elif os.path.isfile(os.path.join(cwd, "go.mod")) and shutil.which("go"):
                 print(f"  \U0001f4e6 Detected go.mod → go install ./...")
-                subprocess.run(["go", "install", "./..."], cwd=cwd)
+                _syn_sp(["go", "install", "./..."], cwd=cwd)
             elif os.path.isfile(os.path.join(cwd, "pyproject.toml")) or os.path.isfile(os.path.join(cwd, "setup.py")):
                 print(f"  \U0001f4e6 Detected Python project → pip install .")
-                subprocess.run([sys.executable, "-m", "pip", "install", "."], cwd=cwd)
+                _syn_sp([sys.executable, "-m", "pip", "install", "."], cwd=cwd)
             elif os.path.isfile(os.path.join(cwd, "package.json")) and shutil.which("npm"):
                 print(f"  \U0001f4e6 Detected package.json → npm install -g .")
-                subprocess.run(["npm", "install", "-g", "."], cwd=cwd)
+                _syn_sp(["npm", "install", "-g", "."], cwd=cwd)
             elif os.path.isfile(os.path.join(cwd, "CMakeLists.txt")) and shutil.which("cmake"):
                 bld = os.path.join(cwd, "build")
                 os.makedirs(bld, exist_ok=True)
@@ -35363,7 +35336,7 @@ def feature_terminal_trove():
         # ── Rust / Cargo project ───────────────────────────────────
         if has_cargo_toml and shutil.which("cargo"):
             print(f"  \U0001f4e6 Detected Cargo.toml — running cargo install --path .")
-            r = subprocess.run(["cargo", "install", "--path", "."],
+            r = _syn_sp(["cargo", "install", "--path", "."],
                                cwd=build_dir)
             if r.returncode == 0:
                 exe = shutil.which(name)
@@ -35382,7 +35355,7 @@ def feature_terminal_trove():
         # ── Python project (pyproject.toml or setup.py) ────────────
         if not ok and (has_pyproject or has_setup_py):
             print(f"  \U0001f4e6 Detected Python project — running pip install .")
-            r = subprocess.run(
+            r = _syn_sp(
                 [sys.executable, "-m", "pip", "install", "."],
                 cwd=build_dir)
             if r.returncode == 0:
@@ -35402,7 +35375,7 @@ def feature_terminal_trove():
         # ── Go project ─────────────────────────────────────────────
         if not ok and has_go_mod and shutil.which("go"):
             print(f"  \U0001f4e6 Detected go.mod — running go install .")
-            r = subprocess.run(["go", "install", "."],
+            r = _syn_sp(["go", "install", "."],
                                cwd=build_dir, capture_output=True, text=True)
             if r.returncode == 0:
                 exe = shutil.which(name)
@@ -35421,7 +35394,7 @@ def feature_terminal_trove():
         # ── Node.js project ────────────────────────────────────────
         if not ok and has_package_json and shutil.which("npm"):
             print(f"  \U0001f4e6 Detected package.json — running npm install -g .")
-            r = subprocess.run(["npm", "install", "-g", "."],
+            r = _syn_sp(["npm", "install", "-g", "."],
                                cwd=build_dir)
             if r.returncode == 0:
                 exe = shutil.which(name)
@@ -35755,7 +35728,7 @@ def feature_terminal_trove():
 
         # --- attempt 1: system-wide pip install ---
         print(f"  \u2b07  pip install {pip_pkg} (system-wide) ...")
-        r = subprocess.run(
+        r = _syn_sp(
             [sys.executable, "-m", "pip", "install", pip_pkg, "--quiet"],
             capture_output=True, text=True)
         if r.returncode == 0:
@@ -35778,7 +35751,7 @@ def feature_terminal_trove():
         # --- attempt 2: pipx if available ---
         if shutil.which("pipx"):
             print(f"  \u26a0  System pip failed. Trying pipx...")
-            r2 = subprocess.run(
+            r2 = _syn_sp(
                 ["pipx", "install", pip_pkg],
                 capture_output=True, text=True)
             if r2.returncode == 0:
@@ -35800,7 +35773,7 @@ def feature_terminal_trove():
         pd = os.path.join(_PKG, name)
         os.makedirs(pd, exist_ok=True)
         print(f"  \u26a0  Trying local --target install as fallback...")
-        r3 = subprocess.run(
+        r3 = _syn_sp(
             [sys.executable, "-m", "pip", "install", pip_pkg,
              "--target", pd, "--quiet"],
             capture_output=True, text=True)
@@ -35865,7 +35838,7 @@ def feature_terminal_trove():
 
         # attempt 1: default location (~/.cargo/bin)
         print(f"  \u2b07  cargo install {crate} ...")
-        r = subprocess.run(["cargo", "install", crate],
+        r = _syn_sp(["cargo", "install", crate],
                            capture_output=True, text=True)
         if r.returncode == 0:
             exe = (shutil.which(crate.split("/")[-1])
@@ -35900,7 +35873,7 @@ def feature_terminal_trove():
             print("  \u2717 brew not found.")
             return False
         print(f"  \u2b07  brew install {formula} ...")
-        r = subprocess.run(["brew", "install", formula])
+        r = _syn_sp(["brew", "install", formula])
         if r.returncode == 0:
             print(f"  \u2713 {name} installed via brew!")
             return True
@@ -35915,7 +35888,7 @@ def feature_terminal_trove():
             print("  \u2717 snap not found.")
             return False
         print(f"  \u2b07  snap install {pkg} ...")
-        r = _sudo_run(["snap", "install", pkg])
+        r = _syn_sp(["sudo", "snap", "install", pkg])
         if r.returncode == 0:
             print(f"  \u2713 {name} installed via snap!")
             return True
@@ -35932,7 +35905,7 @@ def feature_terminal_trove():
             return False
         mgr_name = os.path.basename(dnf)
         print(f"  \u2b07  sudo {mgr_name} install -y {pkg}  [{_DISTRO} {_ARCH}]")
-        r = _sudo_run([dnf, "install", "-y", pkg])
+        r = _syn_sp(["sudo", dnf, "install", "-y", pkg])
         if r.returncode == 0:
             # Find the actual binary — try common names, then rpm -ql
             exe = shutil.which(name) or shutil.which(pkg)
@@ -35986,7 +35959,7 @@ def feature_terminal_trove():
             return False
         print(f"  \u2b07  sudo apt install -y {pkg}  [{_DISTRO} {_ARCH}]")
         _sudo_run(["apt", "update", "-qq"], capture_output=True)
-        r = _sudo_run(["apt", "install", "-y", pkg])
+        r = _syn_sp(["sudo", "apt", "install", "-y", pkg])
         if r.returncode == 0:
             exe = shutil.which(name) or shutil.which(pkg)
             actual_bin = name
@@ -36036,7 +36009,7 @@ def feature_terminal_trove():
             print(f"  \u2717 pacman not found (not {_DISTRO or 'Arch-based'}?).")
             return False
         print(f"  \u2b07  sudo pacman -S --noconfirm {pkg}  [{_DISTRO} {_ARCH}]")
-        r = _sudo_run(["pacman", "-S", "--noconfirm", pkg])
+        r = _syn_sp(["sudo", "pacman", "-S", "--noconfirm", pkg])
         if r.returncode == 0:
             exe = shutil.which(name) or shutil.which(pkg)
             actual_bin = name
@@ -36088,7 +36061,7 @@ def feature_terminal_trove():
             print("  \u2717 npm not found.")
             return False
         print(f"  \u2b07  npm install -g {pkg} ...")
-        r = subprocess.run(["npm", "install", "-g", pkg])
+        r = _syn_sp(["npm", "install", "-g", pkg])
         if r.returncode == 0:
             exe = shutil.which(name) or shutil.which(pkg.split("/")[-1]) or ""
             if exe:
@@ -36113,7 +36086,7 @@ def feature_terminal_trove():
             print("  \u2717 go not found.")
             return False
         print(f"  \u2b07  go install {pkg} ...")
-        r = subprocess.run(["go", "install", pkg],
+        r = _syn_sp(["go", "install", pkg],
                            capture_output=True, text=True)
         if r.returncode == 0:
             exe = (shutil.which(name)
@@ -61664,14 +61637,6 @@ def _syn_bundled_imports():
     }
 
 
-def _syn_split(cmd):
-    """Split a command line into argv, keeping quoted paths (spaces) intact."""
-    if isinstance(cmd, (list, tuple)):
-        return list(cmd)
-    try:
-        return _si_shlex.split(cmd, posix=not _syn_is_windows())
-    except ValueError:
-        return cmd.split()
 
 
 # Managers / launchers PythonOS knows how to drive.
@@ -61766,28 +61731,6 @@ def _syn_import_ok(mod):
         return False
 
 
-def _syn_verify_installed(exe, pkgs):
-    """Best-effort check that something real landed after an install command."""
-    try:
-        if exe in ("pip", "pip3") or "pip" in exe:
-            import importlib
-            importlib.invalidate_caches()
-            ok = []
-            for p in pkgs:
-                base = p.split("==")[0].split(">=")[0].split("[")[0].strip()
-                imp = {
-                    "beautifulsoup4": "bs4", "pillow": "PIL", "pyyaml": "yaml",
-                    "python-docx": "docx", "pyserial": "serial",
-                    "python-whois": "whois", "dnspython": "dns",
-                    "gitpython": "git", "scikit-learn": "sklearn",
-                    "python-dateutil": "dateutil", "pymupdf": "fitz",
-                }.get(base.lower(), base.replace("-", "_"))
-                ok.append(_syn_import_ok(imp))
-            return all(ok) if ok else True
-        # CLI tool: check it is now on PATH
-        return bool(shutil.which(exe))
-    except Exception:
-        return True
 
 
 def _syn_run_argv(argv, timeout=1800):
@@ -61843,89 +61786,6 @@ def _syn_pip_install_many(packages, local=False, show=True):
     return installed, failed, skipped
 
 
-def _syn_run_catalog_commands(cmd_list, app_key=None, entry=None, os_key=None):
-    """v27.1 replacement runner for Download Center catalog commands.
-
-    * parses with shlex so quoted paths with spaces survive
-    * knows winget / wsl / scoop / npm / cargo / go + every Linux manager
-    * installs one item at a time, shows the real error, verifies after
-    * a single failure never blocks the remaining commands
-    * download-page openers (start/echo <url>) are shown, not run
-    """
-    results = {"ok": [], "failed": [], "manual": [], "skipped": []}
-    for raw in cmd_list:
-        cmd = (raw or "").strip()
-        if not cmd or cmd.startswith("#"):
-            continue
-        parts = _syn_split(cmd)
-        if not parts:
-            continue
-        exe = parts[0]
-        # repair a stale absolute python path
-        if os.path.isabs(exe) and "python" in os.path.basename(exe) and not os.path.exists(exe):
-            parts[0] = sys.executable
-            exe = sys.executable
-        leading = exe
-        rest = parts[1:]
-        if os.path.basename(exe).lower() in ("sudo", "doas") and rest:
-            leading = rest[0]
-            rest = rest[1:]
-
-        low = os.path.basename(leading).lower()
-
-        # download-page openers: show the link instead of running them
-        if low in ("start", "echo", "xdg-open", "open"):
-            url = next((p for p in parts if p.startswith("http")), None)
-            if url:
-                print(f"  \U0001f517 Open to download: {url}")
-                results["manual"].append(cmd)
-                continue
-
-        # pip -> safe installer (handles PEP 668, installs where PythonOS loads)
-        if "pip" in cmd and ("-m pip" in cmd or "pip install" in cmd or "pip3 install" in cmd):
-            pkgs = _parse_pip_packages_from_cmd(cmd)
-            local_flag = os.getenv("PYTHONOS_LOCAL_INSTALL", "0") == "1"
-            if pkgs:
-                inst, fail, skip = _syn_pip_install_many(pkgs, local=local_flag)
-                results["ok"].extend(inst)
-                results["failed"].extend(fail)
-                results["skipped"].extend(skip)
-                continue
-
-        # known managers / launchers / safe build tools -> run as argv list
-        if _syn_manager_available(leading) or low in _SYN_MANAGERS or low in _SYN_SHELL_OK:
-            argv = parts
-            print(f"  \u2192 {cmd}")
-            r = _syn_run_argv(argv)
-            if getattr(r, "returncode", 1) == 0:
-                verified = _syn_verify_installed(low, _parse_pip_packages_from_cmd(cmd))
-                if verified:
-                    print(f"     \u2713 done")
-                    results["ok"].append(cmd)
-                else:
-                    print(f"     \u26a0 command finished but the tool was not found afterwards")
-                    results["failed"].append(cmd)
-            else:
-                tail = _syn_tail(r)
-                print(f"     \u2717 failed (exit {getattr(r,'returncode','?')})")
-                if tail:
-                    for ln in tail.splitlines():
-                        print(f"       {ln}")
-                results["failed"].append(cmd)
-            continue
-
-        # nothing here can run it
-        print(f"  \u26a0 '{leading}' is not available on this system \u2014 skipped")
-        results["skipped"].append(cmd)
-
-    if app_key and isinstance(entry, dict) and os_key:
-        try:
-            _register_dynamic_app(app_key, entry, os_key)
-        except Exception:
-            pass
-
-    actionable = results["ok"] or results["failed"]
-    return bool(results["ok"]) and not results["failed"] if actionable else False
 
 
 # Clean any historical password leak as soon as this module loads.
@@ -61935,6 +61795,411 @@ except Exception:
     pass
 
 _synergy_install_part7()
+
+
+def _synergy_install_part8():
+    """v27.2: one install path for every menu installer."""
+    return True
+
+
+_SYN_ROOT_MGRS = {"apt", "apt-get", "dnf", "yum", "pacman", "apk", "zypper", "snap"}
+_SYN_INSTALL_VERBS = {"install", "add", "-S", "-Sy", "-Syu", "in"}
+_SYN_VALUE_FLAGS = {"-r", "--requirement", "-t", "--target", "-i", "--index-url",
+                    "--extra-index-url", "--python-version", "--platform", "--source",
+                    "--scope", "--version", "--channel", "--python", "--bucket",
+                    "-c", "--constraint", "--root", "--prefix", "--path", "-C",
+                    "--location", "--name", "--id"}
+
+
+def _syn_split(cmd):
+    """Command line -> argument list. Quotes group words and are not passed on."""
+    if isinstance(cmd, (list, tuple)):
+        return [str(c) for c in cmd]
+    if not _syn_is_windows():
+        try:
+            return _si_shlex.split(cmd)
+        except ValueError:
+            return cmd.split()
+    # Windows: backslashes are literal; ' only opens a quote at the start of a word
+    out, cur, quote, started = [], "", "", False
+    for ch in cmd:
+        if quote:
+            if ch == quote:
+                quote = ""
+            else:
+                cur += ch
+        elif ch == '"' or (ch == "'" and (not started or cur.endswith("="))):
+            quote, started = ch, True
+        elif ch.isspace():
+            if started:
+                out.append(cur)
+            cur, started = "", False
+        else:
+            cur, started = cur + ch, True
+    if started:
+        out.append(cur)
+    return out
+
+
+def _syn_shell_ops(cmd):
+    """Shell operators found outside quotes."""
+    ops, quote, i = set(), "", 0
+    while i < len(cmd):
+        ch = cmd[i]
+        if quote:
+            if ch == quote:
+                quote = ""
+            elif quote == '"' and (ch == "`" or cmd[i:i + 2] == "$("):
+                ops.add("$(")
+        elif ch in "\"'":
+            quote = ch
+        elif cmd[i:i + 2] == "&&":
+            ops.add("&&")
+            i += 1
+        elif ch in "|;<>&`" or cmd[i:i + 2] == "$(":
+            ops.add(ch)
+        i += 1
+    return ops
+
+
+def _syn_chain_split(cmd):
+    """Split 'a && b' at the unquoted && only."""
+    parts, cur, quote, i = [], "", "", 0
+    while i < len(cmd):
+        ch = cmd[i]
+        if quote:
+            quote = "" if ch == quote else quote
+        elif ch in "\"'":
+            quote = ch
+        elif cmd[i:i + 2] == "&&":
+            parts.append(cur.strip())
+            cur, i = "", i + 2
+            continue
+        cur += ch
+        i += 1
+    parts.append(cur.strip())
+    return [p for p in parts if p]
+
+
+def _syn_parse_install(argv):
+    """(manager, command_head, package_list) for an install command, else None."""
+    a, pre = list(argv), []
+    if a and os.path.basename(a[0]) in ("sudo", "doas"):
+        pre.append(a.pop(0))
+        while a and a[0].startswith("-"):
+            pre.append(a.pop(0))
+    if not a:
+        return None
+    name = os.path.basename(a[0].replace("\\", "/")).lower()
+    for ext in (".exe", ".cmd", ".bat"):
+        name = name[:-4] if name.endswith(ext) else name
+    mgr, start = name, 1
+    if name.startswith("python") or name == "py":
+        if "pip" not in a:
+            return None
+        mgr, start = "pip", a.index("pip") + 1
+    elif name in ("pip", "pip3"):
+        mgr = "pip"
+    elif name == "apt-get":
+        mgr = "apt"
+    rest = a[start:]
+    at = next((i for i, t in enumerate(rest) if t in _SYN_INSTALL_VERBS), None)
+    if at is None:
+        return None
+    head, pkgs = pre + a[:start] + rest[:at + 1], []
+    tail = rest[at + 1:]
+    i, idflag = 0, None
+    while i < len(tail):
+        t = tail[i]
+        if mgr == "winget" and t in ("--id", "--name") and i + 1 < len(tail):
+            pkgs.append(tail[i + 1])
+            idflag = t
+            i += 2
+            continue
+        if t in _SYN_VALUE_FLAGS and i + 1 < len(tail):
+            head += [t, tail[i + 1]]
+            i += 2
+            continue
+        (head if t.startswith("-") else pkgs).append(t)
+        i += 1
+    if idflag:
+        head.append(idflag)  # must stay right before its value
+    return mgr, head, pkgs
+
+
+def _parse_pip_packages_from_cmd(cmd):
+    """Package names of a pip command (no option values, no local paths)."""
+    names = []
+    for part in _syn_chain_split(cmd) if isinstance(cmd, str) else [cmd]:
+        p = _syn_parse_install(_syn_split(part))
+        if p and p[0] == "pip":
+            names += [n for n in p[2] if not (n.startswith(".") or "/" in n or "\\" in n)]
+    return names
+
+
+def _syn_query(argv):
+    """(exit code, output) of a read-only package query, or None if it cannot run."""
+    exe = shutil.which(argv[0])
+    if not exe:
+        return None
+    try:
+        r = subprocess.run([exe] + argv[1:], capture_output=True, timeout=120,
+                           stdin=subprocess.DEVNULL)
+        return r.returncode, r.stdout.decode("utf-8", "replace")
+    except Exception:
+        return None
+
+
+def _syn_pkg_state(mgr, pkg, head=()):
+    """True = installed, False = not installed, None = cannot tell."""
+    head = list(head)
+    if "://" in pkg or pkg.startswith((".", "git+")) or "*" in pkg:
+        if mgr != "go":
+            return None
+    base = re.split(r"[=<>!~\[;]", pkg)[0].strip()
+    if mgr == "pip":
+        target = None
+        for flag in ("--target", "-t"):
+            if flag in head:
+                target = head[head.index(flag) + 1]
+        if target:
+            try:
+                import importlib.metadata as md
+                norm = lambda s: re.sub(r"[-_.]+", "-", s or "").lower()
+                return any(norm(d.metadata["Name"]) == norm(base)
+                           for d in md.distributions(path=[target]))
+            except Exception:
+                return None
+        if "pip" in head and "-m" in head:
+            py = [t for t in head[:head.index("-m")] if t not in ("sudo", "doas") and not t.startswith("-")]
+        else:
+            py = []
+        cmd = (py[-1:] + ["-m", "pip"]) if py else [head[0] if head else "pip"]
+        r = _syn_query(cmd + ["show", base])
+        return None if r is None else r[0] == 0
+    if mgr == "apt":
+        r = _syn_query(["dpkg-query", "-W", "-f=${Status}", base])
+        return None if r is None else (r[0] == 0 and "install ok installed" in r[1])
+    simple = {"dnf": ["rpm", "-q", "--whatprovides"], "yum": ["rpm", "-q", "--whatprovides"],
+              "zypper": ["rpm", "-q", "--whatprovides"], "pacman": ["pacman", "-Q"],
+              "apk": ["apk", "info", "-e"], "snap": ["snap", "list"],
+              "flatpak": ["flatpak", "info"], "gem": ["gem", "list", "-i"],
+              "npm": ["npm", "ls", "-g", "--depth=0"]}
+    if mgr in simple:
+        name = pkg if mgr == "npm" and pkg.startswith("@") else base
+        r = _syn_query(simple[mgr] + [name])
+        return None if r is None else r[0] == 0
+    if mgr == "brew":
+        short = base.split("/")[-1]
+        seen = None
+        for kind in ("--formula", "--cask"):
+            r = _syn_query(["brew", "list", kind, "--versions", short])
+            if r is not None:
+                seen = seen or False
+                if r[0] == 0 and r[1].strip():
+                    return True
+        return seen
+    if mgr == "winget":
+        how = "--id" if "--id" in head else "--name" if "--name" in head else None
+        q = ["winget", "list"] + ([how, pkg, "-e"] if how else [pkg]) + ["--accept-source-agreements"]
+        r = _syn_query(q)
+        return None if r is None else r[0] == 0
+    if mgr in ("choco", "scoop"):
+        if not shutil.which(mgr):
+            return None
+        if mgr == "choco":
+            root = os.path.join(os.environ.get("ChocolateyInstall", r"C:\ProgramData\chocolatey"), "lib")
+        else:
+            root = os.path.join(os.environ.get("SCOOP", os.path.expanduser("~/scoop")), "apps")
+        if not os.path.isdir(root):
+            return None
+        return os.path.isdir(os.path.join(root, base.split("/")[-1]))
+    if mgr == "cargo":
+        r = _syn_query(["cargo", "install", "--list"])
+        return None if r is None else any(l.startswith(base + " ") for l in r[1].splitlines())
+    if mgr == "pipx":
+        r = _syn_query(["pipx", "list", "--short"])
+        return None if r is None else any(l.split(" ")[0].lower() == base.lower() for l in r[1].splitlines())
+    if mgr == "go":
+        bits = [b for b in pkg.split("@")[0].rstrip("/").split("/") if b not in ("...", ".")]
+        while bits and re.fullmatch(r"v\d+", bits[-1]):
+            bits.pop()
+        if not bits:
+            return None
+        dirs = [os.environ.get("GOBIN"),
+                os.path.join(os.environ.get("GOPATH") or os.path.expanduser("~/go"), "bin")]
+        return any(d and os.path.isfile(os.path.join(d, bits[-1] + (".exe" if _syn_is_windows() else "")))
+                   for d in dirs)
+    return None
+
+
+def _syn_stream(argv, cwd=None, shell=False, timeout=1800):
+    """Run a command, showing its output live. Returns (exit code, last lines)."""
+    import codecs
+    import threading
+    if not shell:
+        exe = shutil.which(argv[0])
+        if not exe:
+            msg = f"'{argv[0]}' was not found on this system"
+            print(f"     {msg}")
+            return 127, msg
+        if exe.lower().endswith((".cmd", ".bat")) and any(c in a for a in argv[1:] for c in '&|<>^%"'):
+            msg = "refused: unsafe character in an argument"
+            print(f"     {msg}")
+            return 126, msg
+        argv = [exe] + list(argv[1:])
+    proc, timer, keep = None, None, ""
+    try:
+        proc = subprocess.Popen(argv, cwd=cwd, shell=shell, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT)
+        timer = threading.Timer(timeout, proc.kill)
+        timer.daemon = True
+        timer.start()
+        dec = codecs.getincrementaldecoder("utf-8")("replace")
+        while True:
+            chunk = proc.stdout.read1(4096)
+            if not chunk:
+                break
+            text = dec.decode(chunk)
+            sys.stdout.write(text)
+            sys.stdout.flush()
+            keep = (keep + text)[-16000:]
+        code = proc.wait()
+    except KeyboardInterrupt:
+        if proc:
+            proc.kill()
+        return 130, "stopped by you"
+    except Exception as exc:
+        print(f"     {exc}")
+        return 1, str(exc)
+    finally:
+        if timer:
+            timer.cancel()
+    return code, keep.strip()
+
+
+def _syn_needs_sudo(argv):
+    if _syn_is_windows() or not hasattr(os, "geteuid") or os.geteuid() == 0:
+        return False
+    return (bool(argv) and argv[0] in _SYN_ROOT_MGRS and shutil.which("sudo")
+            and any(t in _SYN_INSTALL_VERBS or t in ("update", "upgrade") for t in argv[1:]))
+
+
+def _syn_run_step(argv, cwd=None):
+    """One command. Install commands run one package at a time and are checked."""
+    argv = [os.path.expanduser(a) if a.startswith("~/") else a for a in argv]
+    if _syn_needs_sudo(argv):
+        argv = ["sudo"] + argv
+    parsed = _syn_parse_install(argv)
+    if not parsed or not parsed[2]:
+        code, tail = _syn_stream(argv, cwd)
+        if code:
+            print(f"  \u2717 failed (exit {code}): {' '.join(argv)}")
+        return code == 0, tail
+    mgr, head, pkgs = parsed
+    ok, tails = True, []
+    for i, pkg in enumerate(pkgs, 1):
+        if len(pkgs) > 1:
+            print(f"  [{i}/{len(pkgs)}] {pkg}")
+        code, tail = _syn_stream(head + [pkg], cwd)
+        tails.append(tail)
+        if code:
+            ok = False
+            print(f"  \u2717 {pkg}: failed (exit {code})")
+            continue
+        state = _syn_pkg_state(mgr, pkg, head)
+        if state:
+            print(f"  \u2713 {pkg}: installed (confirmed)")
+        elif state is None:
+            print(f"  ? {pkg}: the command finished, but the install could not be confirmed")
+        else:
+            ok = False
+            msg = f"{pkg}: the command finished, but it is not installed"
+            tails.append(msg)
+            print(f"  \u2717 {msg}")
+    return ok, "\n".join(tails)
+
+
+def _syn_install_cmd(cmd, cwd=None, shown=None):
+    """The one way every menu runs an install command (text or argument list)."""
+    if isinstance(cmd, (list, tuple)):
+        return _syn_run_step([str(c) for c in cmd], cwd)[0]
+    cmd = (cmd or "").strip()
+    if not cmd or cmd.startswith("#"):
+        return False
+    ops = _syn_shell_ops(cmd) - {"&&"}
+    piped = re.search(r"\|\s*(sudo\s+(-\S+\s+)*)?(ba|z)?sh\b|\|\s*iex\b", cmd, re.I)
+    if ops or piped:
+        print("\n  This command downloads or chains through a system shell:")
+        print(f"    {shown or cmd}")
+        try:
+            answer = input("  Run it? [y/N]: ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            answer = "n"
+        if answer not in ("y", "yes"):
+            print("  Skipped.")
+            return False
+        code, _ = _syn_stream(cmd, cwd, shell=True)
+        if code:
+            print(f"  \u2717 failed (exit {code})")
+        else:
+            print("  Finished. A shell command cannot be confirmed automatically.")
+        return code == 0
+    for part in _syn_chain_split(cmd):
+        argv = _syn_split(part)
+        if argv and not _syn_run_step(argv, cwd)[0]:
+            return False
+    return True
+
+
+def _syn_sp(argv, cwd=None, **_ignored):
+    """subprocess.run-shaped result for installers that read returncode/stderr."""
+    ok, tail = _syn_run_step(list(argv), cwd)
+    return subprocess.CompletedProcess(argv, 0 if ok else 1, stdout=tail, stderr="" if ok else tail)
+
+
+def _syn_check(argv, **_ignored):
+    """subprocess.check_call-shaped: raises when the install did not work."""
+    r = _syn_sp(argv)
+    if r.returncode:
+        raise subprocess.CalledProcessError(r.returncode, argv, output=r.stdout, stderr=r.stderr)
+    return 0
+
+
+def _syn_run_catalog_commands(cmd_list, app_key=None, entry=None, os_key=None):
+    """Download Center runner. One failure never blocks the remaining commands."""
+    good, bad = [], []
+    for raw in cmd_list:
+        cmd = (raw or "").strip()
+        if not cmd or cmd.startswith("#"):
+            continue
+        parts = _syn_split(cmd)
+        first = os.path.basename(parts[0]).lower() if parts else ""
+        if first in ("start", "echo", "xdg-open", "open") and not _syn_shell_ops(cmd):
+            url = next((p for p in parts if p.startswith("http")), None)
+            if url:
+                print(f"  Open to download: {url}")
+                continue
+        pkgs = _parse_pip_packages_from_cmd(cmd)
+        if pkgs and not _syn_shell_ops(cmd):
+            done, failed, skipped = _syn_pip_install_many(
+                pkgs, local=os.getenv("PYTHONOS_LOCAL_INSTALL", "0") == "1")
+            good += done + skipped
+            bad += failed
+            continue
+        print(f"  -> {cmd}")
+        (good if _syn_install_cmd(cmd) else bad).append(cmd)
+    if app_key and isinstance(entry, dict) and os_key:
+        try:
+            _register_dynamic_app(app_key, entry, os_key)
+        except Exception:
+            pass
+    if bad:
+        print(f"\n  {len(bad)} did not install: " + ", ".join(str(b)[:60] for b in bad))
+    return bool(good) and not bad
+
+
+_synergy_install_part8()
 
 
 if __name__ == "__main__":
