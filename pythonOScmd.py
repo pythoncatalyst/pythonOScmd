@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """pythonOScmd - Unified Terminal Operating System."""
 
-__version__ = "27.2"  # v27.2: every menu installer uses one checked install path
+__version__ = "27.3"  # v27.3: silent failures now recorded to the resilience log
 __all__ = ["PythonOSCore", "setup_logger", "initialize_core", "run_pytextos", "run_classic_command_center", "extract_embedded_files"]
 
 ################################################################################
@@ -11,7 +11,7 @@ __all__ = ["PythonOSCore", "setup_logger", "initialize_core", "run_pytextos", "r
 # Author: Ahmed Sayyed
 # Incantation: "By the power of Python, I summon forth the Terminal OS! Let it be a realm of endless possibilities, where code and creativity intertwine. May it run with the speed of light and the wisdom of ages. So mote it be!"
 # Incantation: "Dragonclaw Suche Orangatang DiluteChimp Crypto Washington Adam Religion Precession Python Terminal OS.
-# Version: pythonOScmd27.2
+# Version: pythonOScmd27.3
 # Description: Terminal OS with monitoring, security tools, media capabilities, Communitatio Pen and Defence tools.
 # What if the OS can be like a game and a learning experience Like a terminal-based T.V. with all the features you could want?
 # TABLE OF CONTENTS:
@@ -75,6 +75,25 @@ __all__ = ["PythonOSCore", "setup_logger", "initialize_core", "run_pytextos", "r
 # Handle encoding for Windows console
 import sys
 import os as _os_enc
+
+def _syn_log_quiet(exc, feature=None):
+    """Record an exception that used to be silently dropped.
+
+    Writes to the existing resilience log (file + error counts) without
+    changing on-screen output: INFO entries never print to the console,
+    only CRITICAL/ERROR/WARNING do, and this always logs at INFO. Defined
+    at the very top of the file because a few callers run this early (a
+    background thread started during module import), before the logger
+    itself exists yet; the try/except below covers that gap silently.
+    """
+    try:
+        if feature is None:
+            import sys as _sls
+            feature = _sls._getframe(1).f_code.co_name
+        RESILIENCE_LOGGER.log(ErrorLevel.INFO, "handled exception", feature=feature, error=exc)
+    except Exception:
+        pass
+
 if sys.platform == 'win32':
     # Force UTF-8 for all Python I/O
     _os_enc.environ.setdefault('PYTHONIOENCODING', 'utf-8')
@@ -83,7 +102,8 @@ if sys.platform == 'win32':
         import ctypes as _ctypes_enc
         _ctypes_enc.windll.kernel32.SetConsoleOutputCP(65001)
         _ctypes_enc.windll.kernel32.SetConsoleCP(65001)
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
     try:
         # Python 3.7+: reconfigure existing streams (preserves buffer linkage)
@@ -97,7 +117,8 @@ if sys.platform == 'win32':
             import io
             sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8', errors='replace')
             sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='utf-8', errors='replace')
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
 
 # Standard Library Imports
@@ -474,6 +495,7 @@ def get_system_info() -> Dict[str, str]:
             'cwd': os.getcwd(),
         }
     except Exception as e:
+        _syn_log_quiet(e)
         return {'error': str(e)}
 
 
@@ -608,7 +630,8 @@ for _addon_dir in (LOCAL_PYTHON_PACKAGES, os.path.join(SCRIPT_DIR, "python_packa
     try:
         if (_addon_dir == LOCAL_PYTHON_PACKAGES or os.path.isdir(_addon_dir)) and _addon_dir not in sys.path:
             sys.path.append(_addon_dir)
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
 
 
@@ -658,7 +681,8 @@ def _mk_requests_shim():
         def text(self):
             try:
                 return self.content.decode(self.encoding, "replace")
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 return self.content.decode("utf-8", "replace")
 
         def json(self, **kw):
@@ -841,7 +865,8 @@ def _mk_psutil_shim():
                     p = ln.split(":")
                     if len(p) == 2:
                         info[p[0].strip()] = int(p[1].strip().split()[0]) * 1024
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
         return info
 
@@ -854,7 +879,8 @@ def _mk_psutil_shim():
                 used = max(total - avail, 0)
                 pct = round(used / total * 100, 1) if total else 0.0
                 return VM(total, avail, pct, used, avail)
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
         return VM(0, 0, 0.0, 0, 0)
 
@@ -866,7 +892,8 @@ def _mk_psutil_shim():
             used = max(total - free, 0)
             pct = round(used / total * 100, 1) if total else 0.0
             return SW(total, used, free, pct, 0, 0)
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             return SW(0, 0, 0, 0.0, 0, 0)
 
     _cpu_prev = [None]
@@ -877,7 +904,8 @@ def _mk_psutil_shim():
             vals = [int(x) for x in parts]
             idle = vals[3] + (vals[4] if len(vals) > 4 else 0)
             return sum(vals), idle
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             return None
 
     def cpu_percent(interval=None, percpu=False, *a, **k):
@@ -898,7 +926,8 @@ def _mk_psutil_shim():
     def cpu_count(logical=True):
         try:
             return os.cpu_count() or 1
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             return 1
 
     def disk_usage(path="/"):
@@ -907,7 +936,8 @@ def _mk_psutil_shim():
             u = _sh.disk_usage(path)
             pct = round(u.used / u.total * 100, 1) if u.total else 0.0
             return DU(u.total, u.used, u.free, pct)
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             return DU(0, 0, 0, 0.0)
 
     def net_io_counters(pernic=False, *a, **k):
@@ -920,7 +950,8 @@ def _mk_psutil_shim():
                 for ln in open("/proc/stat"):
                     if ln.startswith("btime"):
                         return float(ln.split()[1])
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
         return _t.time()
 
@@ -1009,14 +1040,16 @@ def _pythonos_install_stdlib_shims():
             sys.modules["requests.exceptions"] = _rexc
             sys.modules["requests.sessions"] = _rses
             sys.modules["requests.models"] = _rmdl
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
     try:
         import psutil  # noqa: F401
     except Exception:
         try:
             sys.modules["psutil"] = _mk_psutil_shim()
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
 
 
@@ -1105,6 +1138,11 @@ class CentralizedLogger:
     def _setup_handlers(self):
         """Setup file and console handlers with rotation."""
         console_handler = logging.StreamHandler()
+        try:
+            if hasattr(console_handler.stream, "reconfigure"):
+                console_handler.stream.reconfigure(errors="replace")
+        except Exception:
+            pass
         console_handler.setLevel(self.console_level.value[0])
         console_formatter = logging.Formatter(
             '%(asctime)s - %(name)s - %(levelname)s - %(message)s',
@@ -1118,7 +1156,8 @@ class CentralizedLogger:
             file_handler = logging.handlers.RotatingFileHandler(
                 log_file,
                 maxBytes=self.max_bytes,
-                backupCount=self.backup_count
+                backupCount=self.backup_count,
+                encoding="utf-8"
             )
             file_handler.setLevel(self.file_level.value[0])
             file_formatter = logging.Formatter(
@@ -1131,7 +1170,8 @@ class CentralizedLogger:
             json_handler = logging.handlers.RotatingFileHandler(
                 os.path.join(self.log_dir, f"{self.name}.json"),
                 maxBytes=self.max_bytes,
-                backupCount=self.backup_count
+                backupCount=self.backup_count,
+                encoding="utf-8"
             )
             json_handler.setLevel(self.file_level.value[0])
             json_handler.setFormatter(JSONFormatter())
@@ -1349,23 +1389,29 @@ class CentralizedLogger:
 
     def _setup_handlers(self):
         console = logging.StreamHandler()
+        try:
+            if hasattr(console.stream, "reconfigure"):
+                console.stream.reconfigure(errors="replace")
+        except Exception:
+            pass
         console.setLevel(self.console_level.value[0])
         console.setFormatter(logging.Formatter('%(asctime)s - %(levelname)s - %(message)s'))
         self.logger.addHandler(console)
 
         try:
             logfile = os.path.join(self.log_dir, f"{self.name}.log")
-            fh = logging.handlers.RotatingFileHandler(logfile, maxBytes=self.max_bytes, backupCount=self.backup_count)
+            fh = logging.handlers.RotatingFileHandler(logfile, maxBytes=self.max_bytes, backupCount=self.backup_count, encoding="utf-8")
             fh.setLevel(self.file_level.value[0])
             fh.setFormatter(logging.Formatter('%(asctime)s - %(levelname)s - [%(funcName)s:%(lineno)d] - %(message)s'))
             self.logger.addHandler(fh)
 
             jsonfile = os.path.join(self.log_dir, f"{self.name}.json")
-            jf = logging.handlers.RotatingFileHandler(jsonfile, maxBytes=self.max_bytes, backupCount=self.backup_count)
+            jf = logging.handlers.RotatingFileHandler(jsonfile, maxBytes=self.max_bytes, backupCount=self.backup_count, encoding="utf-8")
             jf.setLevel(self.file_level.value[0])
             jf.setFormatter(JSONFormatter())
             self.logger.addHandler(jf)
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             # best-effort only
             pass
 
@@ -1429,7 +1475,8 @@ class CentralizedLogger:
                         info['files'].append({'name': f, 'size_mb': round(size, 2), 'modified': time.ctime(os.path.getmtime(p))})
                         info['total_size_mb'] += size
                 info['total_size_mb'] = round(info['total_size_mb'], 2)
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
         return info
 
@@ -1445,7 +1492,8 @@ class CentralizedLogger:
                 with open(filepath, 'w') as fh:
                     for l in self.log_buffer:
                         fh.write(f"[{l['timestamp']}] {l['level']:8} [{l['component']}] {l['message']}\n")
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
 
 
@@ -1542,7 +1590,8 @@ class PythonOSCore:
             log_warning(f"Failed to init plugin system: {exc}", component="PythonOSCore")
             try:
                 return get_plugin_manager()
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 return None
 
     def detect_display(self) -> str:
@@ -1683,7 +1732,8 @@ class PythonOSApp:
             log_info("Starting in headless mode", component="PythonOSApp")
             try:
                 return run_classic_command_center_safe()
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 return run_classic_command_center()
 
         # Default interactive startup: classic is now the preferred mode.
@@ -1705,7 +1755,8 @@ class PythonOSApp:
                 try:
                     run_minimal_classic_command_center()
                     return 0
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     return 1
 
 
@@ -10013,7 +10064,8 @@ def extract_embedded_files():
                     with open(path, 'rb') as existing:
                         if existing.read() == encoded:
                             return False
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     pass
             os.makedirs(os.path.dirname(path), exist_ok=True)
             # newline='' keeps the bytes identical to `encoded`.  Without it Windows
@@ -10074,7 +10126,8 @@ def extract_embedded_files():
         try:
             with open(sentinel, 'w', encoding='utf-8') as sf:
                 sf.write(time.strftime('%Y-%m-%dT%H:%M:%S'))
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
 
         if extracted_count > 0:
@@ -10141,7 +10194,8 @@ def _configured_proxy():
                 parts = urlsplit(url if "://" in url else "http://" + url)
                 if parts.hostname:
                     return parts.hostname, parts.port or 80
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
     return None
 
@@ -10166,7 +10220,8 @@ def _check_internet_connectivity(timeout=2.0):
         try:
             with _socket.create_connection(target, timeout=timeout):
                 ok = True
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
         with lock:
             result["left"] -= 1
@@ -10223,7 +10278,8 @@ def _background_refresh(name, func, min_interval=15):
     def _run():
         try:
             func()
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
         finally:
             with _refresh_lock:
@@ -10347,7 +10403,8 @@ def _enable_windows_vt():
         if not k32.GetConsoleMode(handle, ctypes.byref(mode)):
             return False
         return bool(mode.value & 4) or bool(k32.SetConsoleMode(handle, mode.value | 4))
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return False
 
 def _clear_screen():
@@ -10364,7 +10421,8 @@ def _clear_screen():
                 out.write(seq)
                 out.flush()
             return
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
     os.system('cls' if os.name == 'nt' else 'clear')
 
@@ -10409,7 +10467,8 @@ def _net_rates():
     try:
         io = psutil.net_io_counters()
         return _rate_sample("net_down", io.bytes_recv) / 1024.0, _rate_sample("net_up", io.bytes_sent) / 1024.0
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return None, None
 
 def _primary_interface():
@@ -10419,7 +10478,8 @@ def _primary_interface():
         stats = psutil.net_if_stats()
         up = [n for n, st in stats.items() if st.isup and not n.startswith("lo")]
         return up[0] if up else next(iter(stats), None)
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return None
 
 def _disk_rates():
@@ -10436,7 +10496,8 @@ def _disk_rates():
             "read_mb": _rate_sample("d_rb", io.read_bytes) / 1048576.0,
             "write_mb": _rate_sample("d_wb", io.write_bytes) / 1048576.0,
         }
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return None
 
 def _measure_latency(targets=None, timeout=1.5):
@@ -10520,7 +10581,8 @@ def _scan_wifi():
                     if len(c) >= 3:
                         nets.append({"ssid": c[0], "signal": c[2] + " dBm", "security": c[-1]})
                 return nets
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return None
     return None
 
@@ -10543,7 +10605,8 @@ def _scan_bluetooth():
             out = subprocess.run(["powershell", "-NoProfile", "-Command", ps],
                                  capture_output=True, text=True, timeout=10).stdout
             return [{"name": l.strip(), "mac": ""} for l in out.splitlines() if l.strip()]
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return None
     return None
 
@@ -10857,7 +10920,8 @@ except ModuleNotFoundError:
                     try:
                         if hasattr(StubCurses, 'endwin'):
                             StubCurses.endwin()
-                    except Exception:
+                    except Exception as _exc:
+                        _syn_log_quiet(_exc)
                         pass
 
             # Attributes
@@ -11109,6 +11173,7 @@ def safe_curses_call(window, method_name, *args, **kwargs):
             method = getattr(window, method_name)
             return method(*args, **kwargs)
     except Exception as e:
+        _syn_log_quiet(e)
         pass  # Silently fail in stub mode
     return None
 
@@ -11791,7 +11856,7 @@ class ResilienceLogger:
         try:
             self.logger = logging.getLogger("pythonOS")
             if self.log_dir:
-                handler = logging.FileHandler(f"{log_dir}/pythonos.log")
+                handler = logging.FileHandler(f"{log_dir}/pythonos.log", encoding="utf-8")
                 formatter = logging.Formatter('%(asctime)s - %(levelname)s - %(message)s')
                 handler.setFormatter(formatter)
                 self.logger.addHandler(handler)
@@ -11825,7 +11890,8 @@ class ResilienceLogger:
                     self.logger.info(log_entry)
                 else:
                     self.logger.debug(log_entry)
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass  # Silent fail for logging failures
 
         # Also log to console for visibility (with fallback if COLORS not defined yet)
@@ -12982,7 +13048,8 @@ class SecurityAuditLogger:
 
         try:
             os.makedirs(log_dir, exist_ok=True)
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
 
     def log_event(self, event_type, user, action, resource="", status="SUCCESS", details=""):
@@ -13094,7 +13161,8 @@ class CredentialEncryptor:
                                          feature="Encryption", error=ke)
                     try:
                         os.remove(self.key_file)
-                    except:
+                    except BaseException as _exc:
+                        _syn_log_quiet(_exc)
                         pass
                     # Generate new key
                     key = Fernet.generate_key()
@@ -13678,7 +13746,8 @@ class UniversalInstallManager:
                     if "=" in line:
                         k, v = line.strip().split("=", 1)
                         data[k] = v.strip().strip('"')
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
         return data
 
@@ -13688,7 +13757,8 @@ class UniversalInstallManager:
             try:
                 import ctypes
                 return "admin" if ctypes.windll.shell.IsUserAnAdmin() else "user"
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 return "user"
         else:
             return "root" if os.geteuid() == 0 else "user"
@@ -13776,7 +13846,8 @@ class UniversalInstallManager:
             log_file = os.path.join(log_dir, "install_history.json")
             with open(log_file, "a") as f:
                 f.write(json.dumps(entry) + "\n")
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
 
     def get_system_report(self):
@@ -14078,7 +14149,8 @@ def _load_user_config():
     try:
         with open(CONFIG_FILE, 'r', encoding='utf-8') as f:
             return json.load(f)
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return {}
 
 def _save_user_config(config, allow_create=False):
@@ -14095,7 +14167,8 @@ def _save_user_config(config, allow_create=False):
         with open(CONFIG_FILE, 'w', encoding='utf-8') as f:
             json.dump(config, f, indent=2)
 
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
 
 def init_database_system():
@@ -14269,6 +14342,7 @@ def cache_data(key, data, expire_minutes=30):
             conn.commit()
         return True
     except Exception as e:
+        _syn_log_quiet(e)
         return False
 
 def get_cached_data(key):
@@ -14288,6 +14362,7 @@ def get_cached_data(key):
             return json.loads(result[0])
         return None
     except Exception as e:
+        _syn_log_quiet(e)
         return None
 
 def clean_expired_cache():
@@ -14301,6 +14376,7 @@ def clean_expired_cache():
             conn.commit()
         return deleted
     except Exception as e:
+        _syn_log_quiet(e)
         return 0
 
 def clear_cached_data(key):
@@ -14312,7 +14388,8 @@ def clear_cached_data(key):
             deleted = cursor.rowcount
             conn.commit()
         return deleted
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return 0
 
 def feature_database_log_center():
@@ -14859,7 +14936,8 @@ def _import_data():
 
                         cursor.execute(f"INSERT OR IGNORE INTO {table} ({columns}) VALUES ({placeholders})", values)
                         imported_count += 1
-                    except:
+                    except BaseException as _exc:
+                        _syn_log_quiet(_exc)
                         pass
 
             conn.commit()
@@ -15277,7 +15355,8 @@ def _db_run_scheduled_tasks():
             if now >= task["next_run"]:
                 try:
                     task["action"]()
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     pass
                 task["next_run"] = now + task["interval"]
         time.sleep(1)
@@ -15298,13 +15377,15 @@ def _db_schedule_tasks_menu():
         backup_file = os.path.join(DB_DIR, f"pythonOS_backup_{timestamp}.db")
         try:
             shutil.copy2(DB_FILE, backup_file)
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
 
     def _clean_cache_action():
         try:
             clean_expired_cache()
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
 
     def _vacuum_action():
@@ -15313,7 +15394,8 @@ def _db_schedule_tasks_menu():
                 cursor = conn.cursor()
                 cursor.execute("VACUUM")
                 conn.commit()
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
 
     if choice == '1':
@@ -15413,7 +15495,8 @@ class _DBApiHandler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(data)
                 return
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
         self.send_response(404)
         self.end_headers()
@@ -15613,7 +15696,8 @@ def _lite_scan():
     for p in psutil.process_iter(['pid', 'name', 'memory_percent']):
         try:
             procs.append(p.info)
-        except:
+        except BaseException as _exc:
+            _syn_log_quiet(_exc)
             continue
     procs.sort(key=lambda x: x['memory_percent'] or 0, reverse=True)
     for p in procs[:10]:
@@ -15686,7 +15770,8 @@ def _aggressive_scan():
         uptime = datetime.now() - boot_time
         scan_data.append(f"System Boot Time: {boot_time.strftime('%Y-%m-%d %H:%M:%S')}")
         scan_data.append(f"Uptime: {str(uptime).split('.')[0]}")
-    except:
+    except BaseException as _exc:
+        _syn_log_quiet(_exc)
         pass
 
     # 2. CPU Deep Dive
@@ -15700,7 +15785,8 @@ def _aggressive_scan():
             scan_data.append(f"Current Frequency: {freq.current:.2f} MHz")
             scan_data.append(f"Min Frequency: {freq.min:.2f} MHz")
             scan_data.append(f"Max Frequency: {freq.max:.2f} MHz")
-    except:
+    except BaseException as _exc:
+        _syn_log_quiet(_exc)
         pass
 
     cpu_percent = psutil.cpu_percent(interval=2, percpu=True)
@@ -15787,7 +15873,8 @@ def _aggressive_scan():
     for p in psutil.process_iter(['pid', 'name', 'username', 'memory_percent', 'cpu_percent', 'status', 'create_time']):
         try:
             all_procs.append(p.info)
-        except:
+        except BaseException as _exc:
+            _syn_log_quiet(_exc)
             continue
 
     scan_data.append(f"Total Running Processes: {len(all_procs)}")
@@ -15986,7 +16073,8 @@ def _aggressive_scan():
 # Initialize database on script start
 try:
     init_database_system()
-except:
+except BaseException as _exc:
+    _syn_log_quiet(_exc)
     pass  # Silent fail, will try again later
 
 # --- END DATABASE & LOGGING SYSTEM ---
@@ -16060,7 +16148,8 @@ def _detect_ram_drive_base():
         try:
             if os.path.isdir(cand) and os.access(cand, os.W_OK):
                 return cand
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             continue
     return None
 
@@ -16081,7 +16170,8 @@ def _sync_tree(src, dst):
             except Exception:
                 try:
                     shutil.copy(s_path, d_path)
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     pass
 
 def _set_pythonos_data_root(new_root):
@@ -16101,7 +16191,8 @@ def _set_pythonos_data_root(new_root):
 def _get_dynamic_apps_dir():
     try:
         os.makedirs(DYNAMIC_APPS_DIR, exist_ok=True)
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
     return DYNAMIC_APPS_DIR
 
@@ -16111,7 +16202,8 @@ def _get_pyai_template():
         try:
             with open(local_path, "r", encoding="utf-8") as f:
                 return f.read()
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
     return "# pyAI plugin template missing."
 
@@ -16122,7 +16214,8 @@ def _install_pyai_plugin():
         with open(PYAI_PLUGIN_PATH, "w", encoding="utf-8") as f:
             f.write(template)
         return PYAI_PLUGIN_PATH
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return None
 
 _PYAI_CACHE = {"module": None, "path": None}
@@ -16140,7 +16233,8 @@ def _load_pyai_plugin():
             _PYAI_CACHE["module"] = mod
             _PYAI_CACHE["path"] = PYAI_PLUGIN_PATH
             return mod
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return None
     return None
 
@@ -16185,7 +16279,8 @@ def _get_ai_math_module():
         if mod and hasattr(mod, 'PythonPowerOptimizer'):
             return mod
         return None
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return None
 
 def _get_tactical_control_module():
@@ -16195,7 +16290,8 @@ def _get_tactical_control_module():
         if mod:
             return mod
         return None
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return None
 
 class AITacticalBridge:
@@ -16249,6 +16345,7 @@ class AITacticalBridge:
                     return {"success": True, "result": result}
             return {"error": f"Operation '{operation}' not found in pyAI"}
         except Exception as e:
+            _syn_log_quiet(e)
             return {"error": str(e)}
 
     def execute_tactical_command(self, system_type, command, *args, **kwargs):
@@ -16282,6 +16379,7 @@ class AITacticalBridge:
                 return {"success": True, "result": result}
             return {"error": f"Command '{command}' not found in {system_type}"}
         except Exception as e:
+            _syn_log_quiet(e)
             return {"error": str(e)}
 
     def execute_integrated_workflow(self, ai_operation, tactical_system, tactical_command):
@@ -16305,6 +16403,7 @@ class AITacticalBridge:
                 "workflow_complete": True
             }
         except Exception as e:
+            _syn_log_quiet(e)
             return {"error": f"Workflow failed: {str(e)}"}
 
 # Global bridge instance
@@ -16324,7 +16423,8 @@ def _load_dynamic_registry():
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
         return data if isinstance(data, dict) else {}
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return {}
 
 def _save_dynamic_registry(registry):
@@ -16332,7 +16432,8 @@ def _save_dynamic_registry(registry):
         os.makedirs(_get_dynamic_apps_dir(), exist_ok=True)
         with open(_dynamic_registry_path(), "w", encoding="utf-8") as f:
             json.dump(registry, f, indent=2)
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
 
 def _ai_guess_binaries(app_key, title=""):
@@ -16446,7 +16547,8 @@ def _link_binaries_to_folder(app_dir, binaries):
             except Exception:
                 shutil.copy2(path, link_name)
             linked.append(link_name)
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             continue
     return linked
 
@@ -16462,7 +16564,8 @@ def _register_dynamic_app(app_key, entry, os_key):
     app_dir = os.path.join(_get_dynamic_apps_dir(), app_key)
     try:
         os.makedirs(app_dir, exist_ok=True)
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
     linked = _link_binaries_to_folder(app_dir, binaries)
     registry[app_key] = {
@@ -16507,7 +16610,8 @@ def _sync_dynamic_from_files():
                     })
             registry[name]["linked"] = linked
             registry[name]["items"] = items
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
     _save_dynamic_registry(registry)
     return registry
@@ -16533,7 +16637,8 @@ def _launch_dynamic_target(path):
             else:
                 os.system(f'xdg-open "{path}" >/dev/null 2>&1 &')
         return True
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return False
 
 def feature_dynamic_apps_launcher():
@@ -16645,7 +16750,8 @@ def _get_ram_drive_status():
         if isinstance(_user_config, dict):
             status["enabled"] = bool(_user_config.get("ram_drive_enabled"))
             status["path"] = _user_config.get("ram_drive_path")
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
     if not status["path"] and DB_DIR:
         if DB_DIR.startswith("/dev/shm") or DB_DIR.startswith("/run/shm"):
@@ -17771,7 +17877,8 @@ class EncryptedMessagingServer:
         finally:
             try:
                 client_socket.close()
-            except:
+            except BaseException as _exc:
+                _syn_log_quiet(_exc)
                 pass
             if client_addr in self.connected_clients:
                 self.connected_clients.remove(client_addr)
@@ -17786,7 +17893,8 @@ class EncryptedMessagingServer:
         for addr, client_socket in list(self.client_sockets.items()):
             try:
                 client_socket.close()
-            except:
+            except BaseException as _exc:
+                _syn_log_quiet(_exc)
                 pass
             if addr in self.connected_clients:
                 self.connected_clients.remove(addr)
@@ -17877,7 +17985,8 @@ class EncryptedMessagingClient:
         if self.socket:
             try:
                 self.socket.close()
-            except:
+            except BaseException as _exc:
+                _syn_log_quiet(_exc)
                 pass
         print(f"{COLORS['2'][0]}✓ Disconnected{RESET}")
 
@@ -17992,7 +18101,8 @@ def feature_meshtastic_app():
         elif sel == '0':
             try:
                 interface.close()
-            except:
+            except BaseException as _exc:
+                _syn_log_quiet(_exc)
                 pass
             break
         else:
@@ -18113,7 +18223,8 @@ def _chat_server_mode():
                     for other_client, _ in connected_clients[:-1]:
                         try:
                             other_client.send(broadcast_msg.encode('utf-8'))
-                        except:
+                        except BaseException as _exc:
+                            _syn_log_quiet(_exc)
                             pass
 
                 except socket.timeout:
@@ -18131,7 +18242,8 @@ def _chat_server_mode():
                             for other_client, _ in connected_clients:
                                 try:
                                     other_client.send(broadcast_msg.encode('utf-8'))
-                                except:
+                                except BaseException as _exc:
+                                    _syn_log_quiet(_exc)
                                     pass
                         else:
                             disconnected.append((client_socket, client_address))
@@ -18200,7 +18312,8 @@ def _chat_client_mode():
                         print(f"\n{COLORS['4'][0]}{message}{RESET}", end='')
                     else:
                         break
-                except:
+                except BaseException as _exc:
+                    _syn_log_quiet(_exc)
                     break
 
         receive_thread = threading.Thread(target=receive_messages, daemon=True)
@@ -19008,7 +19121,8 @@ class VisualFXFilter:
                 ch = m.group(0)
                 try:
                     emoji_seen.add(ch)
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     pass
                 if ch in weather_set:
                     return weather_cache.get('icon', ch)
@@ -19026,7 +19140,8 @@ class VisualFXFilter:
                     ch = m.group(0)
                     try:
                         emoji_seen.add(ch)
-                    except Exception:
+                    except Exception as _exc:
+                        _syn_log_quiet(_exc)
                         pass
                     if ch in weather_set:
                         return weather_cache.get('icon', ch)
@@ -19041,7 +19156,8 @@ class VisualFXFilter:
                     ch = m.group(0)
                     try:
                         emoji_seen.add(ch)
-                    except Exception:
+                    except Exception as _exc:
+                        _syn_log_quiet(_exc)
                         pass
                     if ch in weather_set:
                         return weather_cache.get('icon', ch)
@@ -19066,7 +19182,8 @@ class VisualFXFilter:
             return
         try:
             self.stdout.flush()
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
 
     def isatty(self):
@@ -19122,7 +19239,8 @@ def _ensure_cursor_visible():
         try:
             sys.stdout.write("\033[?25h")
             sys.stdout.flush()
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
 
 try:
@@ -19133,7 +19251,8 @@ try:
         _ensure_cursor_visible()
         return _orig_input(prompt)
     _builtins.input = input
-except Exception:
+except Exception as _exc:
+    _syn_log_quiet(_exc)
     pass
 
 # ================================================================================
@@ -19159,13 +19278,15 @@ def _http_get_text(url: str, timeout: float = 5.0) -> str:
             return response.text if response.ok else ""
         except requests.exceptions.SSLError:
             pass  # curl may know certificates that Python does not
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             return ""
     # try command line tools
     for cmd in (["curl", "-s", url], ["wget", "-qO-", url]):
         try:
             return subprocess.check_output(cmd, stderr=subprocess.DEVNULL, timeout=timeout, text=True)
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             continue
     return ""
 
@@ -19177,7 +19298,8 @@ def _http_get_json(url: str, timeout: float = 5.0):
         return None
     try:
         return json.loads(text)
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return None
 
 
@@ -19287,7 +19409,8 @@ def get_crypto_prices(force_refresh: bool = False, ttl: int = 15):
                 crypto_cache[cid]["change_24h"] = None
             crypto_cache["last_update"] = now
             return crypto_cache
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             # leave cache as-is
             return crypto_cache
 
@@ -19325,7 +19448,8 @@ def get_metal_prices(force_refresh: bool = False, ttl: int = 60):
     def _parse_number(s: str):
         try:
             return float(s.replace(',', '').strip())
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             return None
 
     # Try Kitco for precious metals (gold, silver, platinum, palladium, rhodium)
@@ -19339,7 +19463,8 @@ def get_metal_prices(force_refresh: bool = False, ttl: int = 60):
                 val = _parse_number(m.group(1))
                 if val is not None:
                     metal_cache[key]['price'] = val
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         # leave what we have in cache and continue to fallbacks
         pass
 
@@ -19353,7 +19478,8 @@ def get_metal_prices(force_refresh: bool = False, ttl: int = 60):
             val = _parse_number(m.group(1))
             if val is not None:
                 metal_cache['copper']['price'] = val
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
 
     # Fallback for gold/silver using LiveGoldSilver if still missing
@@ -19369,7 +19495,8 @@ def get_metal_prices(force_refresh: bool = False, ttl: int = 60):
                         val = _parse_number(m.group(1))
                         if val is not None:
                             metal_cache[key]['price'] = val
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
 
     metal_cache['last_update'] = now
@@ -19619,7 +19746,8 @@ def feature_weather_display():
                 'country': geo.get('country', ''),
                 'ok': bool(geo.get('lat') or geo.get('lon'))
             }
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             return {'lat': 0, 'lon': 0, 'city': NA, 'region': '', 'country': '', 'ok': False}
 
     def _get_live_weather(lat, lon):
@@ -19628,7 +19756,8 @@ def feature_weather_display():
             url = f"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m,wind_direction_10m,precipitation,cloudcover&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,windspeed_10m_max&timezone=auto&forecast_days=5"
             response = _http_get_json(url, timeout=5)
             return response if isinstance(response, dict) and response.get('current') else None
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             return None
 
     def _get_aviation_metar(airport_code):
@@ -19637,7 +19766,8 @@ def feature_weather_display():
             url = f"https://avwx.rest/api/metar/{airport_code}"
             response = requests.get(url, timeout=5).json()
             return response
-        except:
+        except BaseException as _exc:
+            _syn_log_quiet(_exc)
             return None
 
     def _get_aviation_taf(airport_code):
@@ -19646,7 +19776,8 @@ def feature_weather_display():
             url = f"https://avwx.rest/api/taf/{airport_code}"
             response = requests.get(url, timeout=5).json()
             return response
-        except:
+        except BaseException as _exc:
+            _syn_log_quiet(_exc)
             return None
 
     def _get_weather_icon(code):
@@ -19674,7 +19805,8 @@ def feature_weather_display():
                 'wave_period': current.get('wave_period') or 0,
                 'wind_wave_height': current.get('wind_wave_height') or 0
             }
-        except:
+        except BaseException as _exc:
+            _syn_log_quiet(_exc)
             return None
 
     def _get_city_top_10():
@@ -19976,7 +20108,8 @@ def feature_weather_display():
                             })
 
             return sorted(flights, key=lambda x: x['altitude'] if x['altitude'] else 0, reverse=True)[:20]
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             return None   # unknown, which is not the same as "no flights"
 
     def _feature_aviation_submenu(location):
@@ -20682,7 +20815,8 @@ class MarsBridge:
                 if lon < 0:
                     lon += 360
                 return obs["latitude"], lon
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
 
         try:
@@ -20694,7 +20828,8 @@ class MarsBridge:
             lat = inc * math.sin(theta)
             lon = (now / 240) % 360
             return lat, lon
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             return 0.0, 0.0
 
     def _input_thread(self):
@@ -20831,7 +20966,8 @@ def _format_epoch(ts):
         if not ts:
             return "N/A"
         return datetime.utcfromtimestamp(float(ts)).strftime("%Y-%m-%d %H:%M:%S UTC")
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return "N/A"
 
 def _satellite_report_lines(store):
@@ -20859,7 +20995,8 @@ def _satellite_report_lines(store):
 def _satellite_log_selection(name):
     try:
         log_to_database("general", "Satellite_Select", name)
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
 
 def _satellite_recent_selections(limit=10):
@@ -20877,7 +21014,8 @@ def _satellite_recent_selections(limit=10):
                 recent.append(data)
             if len(recent) >= limit:
                 break
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
     return recent
 
@@ -21761,7 +21899,8 @@ def feature_burpsuite():
         except Exception:
             try:
                 return ctypes.windll.shell32.IsUserAnAdmin() != 0
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 return False
 
     while True:
@@ -21834,7 +21973,8 @@ def feature_burpsuite():
             save_log_file("security", "Security_Audit", payload, prompt_user=True)
             try:
                 log_to_database("security", "Security_Audit", payload, status="success")
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
             input(f"\n{BOLD}[ ✅ Audit Complete. Press Enter... ]{RESET}")
         print(f"\n{COLORS['4'][0]}⚠️  Burp Suite not found in standard locations{RESET}")
@@ -23310,7 +23450,8 @@ class DefenceAISystem:
         try:
             for folder in [self.data_folder, f"{self.data_folder}/defence", f"{self.data_folder}/swap"]:
                 os.makedirs(folder, exist_ok=True)
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
 
     def analyze_threat(self, threat_type, severity, description):
@@ -23345,7 +23486,8 @@ class DefenceAISystem:
             with open(swap_path, 'w') as f:
                 json.dump(data, f, indent=2, default=str)
             self.swap_operations.append({'file': filename, 'timestamp': datetime.now().isoformat()})
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
 
     def generate_defence_config(self, system_type):
@@ -23494,7 +23636,8 @@ def feature_adblocker_setup():
                         print(f"{COLORS['2'][0]}✅ AdGuard DNS detected{RESET}")
                     else:
                         print(f"{COLORS['4'][0]}⚠️  No custom DNS detected{RESET}")
-        except:
+        except BaseException as _exc:
+            _syn_log_quiet(_exc)
             pass
 
     input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
@@ -23630,7 +23773,8 @@ def feature_pihole_management():
             hostname = socket.gethostname()
             ip = _local_ip()
             print(f"  Your IP: http://{ip}/admin")
-        except:
+        except BaseException as _exc:
+            _syn_log_quiet(_exc)
             pass
     elif choice == '4':
         if pihole_installed:
@@ -24091,7 +24235,8 @@ def feature_social_analyzer():
             new = os.path.join(social_dir, "social_analyzer")
             if os.path.isdir(orig) and not os.path.isdir(new):
                 os.rename(orig, new)
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
         # check wrapper or importable module
         wrapper_path = os.path.join(SCRIPT_DIR, "social-analyzer")
@@ -24107,7 +24252,8 @@ def feature_social_analyzer():
                         "    os.execv(sys.executable, [sys.executable, '-m', 'social_analyzer'] + sys.argv[1:])\n"
                     )
                 os.chmod(wrapper_path, 0o755)
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
             return True
         if os.path.isfile(wrapper_path):
@@ -24117,7 +24263,8 @@ def feature_social_analyzer():
                 sys.path.insert(0, social_dir)
             import social_analyzer  # type: ignore
             return True
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             return False
 
     if is_installed():
@@ -24144,7 +24291,8 @@ def feature_social_analyzer():
                     new = os.path.join(social_dir, "social_analyzer")
                     if os.path.isdir(orig) and not os.path.isdir(new):
                         os.rename(orig, new)
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     pass
                 # link wrapper (wrapper will live at script root and simply set
                 # PYTHONPATH before calling the module; arguments propagate via
@@ -24164,7 +24312,8 @@ def feature_social_analyzer():
                             "    os.execv(sys.executable, [sys.executable, '-m', 'social_analyzer'] + sys.argv[1:])\n"
                         )
                     os.chmod(wrapper, 0o755)
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     pass
                 if is_installed():
                     print(f"{COLORS['2'][0]}✅ Installation complete{RESET}")
@@ -24305,7 +24454,8 @@ def _read_os_release():
                 if "=" in line:
                     k, v = line.strip().split("=", 1)
                     data[k] = v.strip().strip('"')
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
     return data
 
@@ -24469,7 +24619,8 @@ def _create_and_install_in_venv(package: str, venv_path: Optional[str] = None) -
             return False, venv_path
         res2 = _run_cmd_capture([py, '-m', 'pip', 'install', package])
         return (res2.returncode == 0), venv_path
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return False, venv_path
 
 
@@ -24480,7 +24631,8 @@ def _is_admin_privileged() -> bool:
             import ctypes as _ctypes_admin
             return bool(_ctypes_admin.windll.shell32.IsUserAnAdmin())
         return hasattr(os, 'geteuid') and os.geteuid() == 0
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return False
 
 
@@ -26692,7 +26844,8 @@ def feature_tui_tools():
                     "binaries": [tool.get("binary", tool_key)],
                 }
                 _register_dynamic_app(tool_key, entry, os_key)
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
 
         return success
@@ -27029,6 +27182,7 @@ def _pythonos_scan_python_dependencies(include_embedded: bool = True) -> dict:
         with open(__file__, "r", encoding="utf-8", errors="replace") as fh:
             sources[os.path.basename(__file__)] = fh.read()
     except Exception as exc:
+        _syn_log_quiet(exc)
         return {"missing": [], "present": [], "errors": [str(exc)]}
 
     if include_embedded:
@@ -28020,6 +28174,7 @@ def _scrape_flightradar24_real(lat, lon, radius_km=80):
                         'source': 'Flightradar24'
                     })
                 except Exception as e:
+                    _syn_log_quiet(e)
                     continue
 
             return flights
@@ -28265,6 +28420,7 @@ def feature_traffic_report():
                 'isp': geo.get('isp')
             }
         except Exception as e:
+            _syn_log_quiet(e)
             return None
 
     # Helper function: Get location from zipcode
@@ -28285,7 +28441,8 @@ def feature_traffic_report():
                     'zip': zipcode,
                     'country': 'US'
                 }
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
         return None
 
@@ -28343,6 +28500,7 @@ def feature_traffic_report():
             }
             return traffic_data
         except Exception as e:
+            _syn_log_quiet(e)
             return None
 
     # Helper function: Generate realistic airport flight data
@@ -28429,7 +28587,8 @@ def feature_traffic_report():
             # This is a template that would need customization
             return None  # Fall back to realistic data
 
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             return None
 
     # Helper function: Get airport data for live ticker
@@ -28446,7 +28605,8 @@ def feature_traffic_report():
                 'arrivals': arrivals,
                 'last_updated': datetime.now()
             }
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             return {
                 'airport_code': airport_code,
                 'departures': _generate_airport_flights(15, 'departures'),
@@ -28578,7 +28738,8 @@ def feature_traffic_report():
                 {'route': 'Purple Line (Night)', 'destination': '24hr Service', 'next': '22 min', 'status': '🟢 On Time', 'stops': 4},
             ]
             return schedules
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             return []
 
     # Helper function: Scrape traffic data from search engines
@@ -28593,7 +28754,8 @@ def feature_traffic_report():
                 {'search': 'traffic cameras live', 'result': '📹 12 cameras active in radius'},
             ]
             return trending
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             return []
 
     # Helper function: Display airport flight ticker with pagination
@@ -29115,7 +29277,8 @@ def _ai_probe_snapshot():
         zombie_count = len([p for p in psutil.process_iter() if p.status() == psutil.STATUS_ZOMBIE])
         proc = psutil.Process()
         handles = proc.num_handles() if os.name == 'nt' else proc.num_fds()
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
 
     lines = []
@@ -29167,7 +29330,8 @@ def _export_report(lines, tag):
     file_path = save_log_file("ai", f"AI_Probe_{tag}", content, prompt_user=False)
     try:
         log_to_database("ai", f"AI_Probe_{tag}", content, file_path=file_path, status="success")
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
     return file_path
 
@@ -29220,7 +29384,8 @@ def _ai_data_fusion():
                 log_counts[cat] = log_counts.get(cat, 0) + 1
                 if stat.st_mtime > newest[1]:
                     newest = (path, stat.st_mtime)
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
 
     print_header("📁 Log Intelligence")
@@ -29340,7 +29505,8 @@ def _ai_cns_dir():
     path = os.path.join(DB_DIR, "ai_cns")
     try:
         os.makedirs(path, exist_ok=True)
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
     return path
 
@@ -29366,14 +29532,16 @@ def _ai_cns_load_state():
         data.setdefault("history", [])
         data.setdefault("last_run", None)
         return data
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return {"queue": [], "history": [], "last_run": None}
 
 def _ai_cns_save_state(state):
     try:
         with open(_ai_cns_state_path(), "w", encoding="utf-8") as f:
             json.dump(state, f, indent=2)
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
 
 def _ai_cns_log_change(message):
@@ -29381,7 +29549,8 @@ def _ai_cns_log_change(message):
         ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         with open(_ai_cns_change_log_path(), "a", encoding="utf-8") as f:
             f.write(f"- [{ts}] {message}\n")
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
 
 def _ai_cns_queue_task(label, payload=None):
@@ -29407,7 +29576,8 @@ def _ai_cns_export_manifest():
     catalog_keys = []
     try:
         catalog_keys = list(_download_center_catalog().keys())
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
     manifest = {
         "generated_at": datetime.now().isoformat(),
@@ -29426,7 +29596,8 @@ def _ai_cns_export_manifest():
     try:
         with open(_ai_cns_manifest_path(), "w", encoding="utf-8") as f:
             json.dump(manifest, f, indent=2)
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
     return _ai_cns_manifest_path()
 
@@ -29509,7 +29680,8 @@ def _ai_cns_system_trend():
             cpu = psutil.cpu_percent(interval=0.2)
             mem = psutil.virtual_memory().percent
             samples.append((cpu, mem))
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
     if not samples:
         return ["No samples collected."]
@@ -29530,19 +29702,22 @@ def _ai_cns_risk_radar():
         zombies = [p.info for p in psutil.process_iter(["pid", "name", "status"]) if p.info.get("status") == psutil.STATUS_ZOMBIE]
         if zombies:
             risks.append(f"Zombie processes: {len(zombies)}")
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
     try:
         mem = psutil.virtual_memory()
         if mem.available < 1024**3:
             risks.append("Low available memory (<1GB)")
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
     try:
         disk = psutil.disk_usage('/')
         if disk.free < 2 * 1024**3:
             risks.append("Low disk free (<2GB)")
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
     if not risks:
         risks.append("No critical risks detected")
@@ -29570,7 +29745,8 @@ def _ai_cns_log_correlation():
                             for k in keywords:
                                 if k in low:
                                     counts[k] += 1
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     continue
         lines.append(f"Logs scanned: {scanned}")
         for k, v in counts.items():
@@ -29588,7 +29764,8 @@ def _ai_cns_network_watch():
             f"Bytes sent: {net.bytes_sent}",
             f"Bytes recv: {net.bytes_recv}",
         ]
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return ["Network stats unavailable."]
 
 def _ai_cns_io_heatmap():
@@ -29600,7 +29777,8 @@ def _ai_cns_io_heatmap():
             f"Read count: {io.read_count}",
             f"Write count: {io.write_count}",
         ]
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return ["Disk I/O stats unavailable."]
 
 def _ai_cns_resource_balancer():
@@ -29643,7 +29821,8 @@ def _pyai_manifest_info():
         lines.append(f"SciPy: {info.get('scipy')}")
         lines.append(f"SymPy: {info.get('sympy')}")
         return lines
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return ["pyAI manifest unavailable."]
 
 def _pyai_efficiency_lab():
@@ -29654,7 +29833,8 @@ def _pyai_efficiency_lab():
             mem = psutil.virtual_memory().percent
             disk = psutil.disk_usage('/').percent
             samples.append((cpu, mem, disk))
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
     if not samples:
         return ["Efficiency sampling failed."], None
@@ -29722,7 +29902,8 @@ def _pyai_file_organizer_plan(path):
                         dest_category = cat
                         break
                 plan.append((src, dest_category))
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return []
     return plan
 
@@ -29986,7 +30167,8 @@ def feature_deep_probe_ai():
                             os.makedirs(dest_dir, exist_ok=True)
                             shutil.move(src, os.path.join(dest_dir, os.path.basename(src)))
                             moved += 1
-                        except Exception:
+                        except Exception as _exc:
+                            _syn_log_quiet(_exc)
                             continue
                     _simple_report("🗂️ Organization Complete", [f"Moved {moved} files.", f"Output: {base_out}"])
         else:
@@ -30170,7 +30352,8 @@ def feature_deep_time_calendar(target_date=None):
                         print(f"{i:2}", end=" ")
                         if i % 7 == 0:
                             print()
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     # Non-fatal for display
                     pass
 
@@ -30240,7 +30423,8 @@ def feature_deep_time_calendar(target_date=None):
     except Exception:
         try:
             input("\nPress Enter to return...")
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
 
 def _get_productivity_tips():
@@ -31294,7 +31478,8 @@ def feature_enhanced_media_scanner():
                                     "quality": quality
                                 })
                                 track_file(file_path, file_type=category, metadata={"extension": ext, "size_mb": file_size, "quality": quality})
-                            except:
+                            except BaseException as _exc:
+                                _syn_log_quiet(_exc)
                                 pass
 
             if not results:
@@ -31369,7 +31554,8 @@ def feature_enhanced_media_scanner():
                             if ext in extensions:
                                 all_files.append({"name": file, "type": category, "size": size, "extension": ext})
                                 break
-                    except:
+                    except BaseException as _exc:
+                        _syn_log_quiet(_exc)
                         pass
 
             if not all_files:
@@ -31676,7 +31862,8 @@ def _read_advanced_hardware_stats():
                     t = (t * 9/5) + 32
                 load = getattr(g, 'load', 0) * 100
                 gpu_data = f"{load:.0f}%|{int(t):.0f}\u00b0{temp_unit}" if t is not None else f"{load:.0f}%"
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
 
     if gpu_data == "N/A" and shutil.which('nvidia-smi'):
@@ -31685,7 +31872,8 @@ def _read_advanced_hardware_stats():
             if out:
                 util, temp = [p.strip() for p in out.split(',')[:2]]
                 gpu_data = f"{util}%|{temp}\u00b0{temp_unit}"
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
 
     if gpu_data == "N/A" and shutil.which('lspci'):
@@ -31695,7 +31883,8 @@ def _read_advanced_hardware_stats():
                 if 'VGA' in line or '3D controller' in line:
                     gpu_data = line.split(':', 2)[2].strip()
                     break
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
 
     # --- Fan detection: psutil first, then /sys/class/hwmon ---
@@ -31720,11 +31909,13 @@ def _read_advanced_hardware_stats():
                         raise StopIteration
                     except StopIteration:
                         break
-                    except Exception:
+                    except Exception as _exc:
+                        _syn_log_quiet(_exc)
                         continue
                 if fan_data != 'N/A':
                     break
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
 
     return gpu_data, fan_data
@@ -31769,7 +31960,8 @@ def _safe_cpu_freq():
         try:
             f = psutil.cpu_freq()
             return getattr(f, 'max', None) if f else None
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
     if platform.system() == 'Linux':
         try:
@@ -31782,7 +31974,8 @@ def _safe_cpu_freq():
                 m = _re.search(r'cpu MHz\s+:\s+([0-9.]+)', fh.read())
                 if m:
                     return float(m.group(1))
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
     return None
 
@@ -31792,7 +31985,8 @@ def _safe_cpu_percent(interval: float = 0.1) -> float:
     if PSUTIL_AVAILABLE and psutil is not None:
         try:
             return _safe_float(psutil.cpu_percent(interval=None), 0.0)
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             return 0.0
     if platform.system() == 'Linux':
         try:
@@ -31811,7 +32005,8 @@ def _safe_cpu_percent(interval: float = 0.1) -> float:
             didle = i2 - i1
             if dtot > 0:
                 return round((1.0 - (didle / dtot)) * 100.0, 1)
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             return 0.0
     return 0.0
 
@@ -31823,7 +32018,8 @@ def _safe_memory_info():
             vm = psutil.virtual_memory()
             sw = psutil.swap_memory()
             return {'total': vm.total, 'available': vm.available, 'percent': vm.percent, 'swap_total': getattr(sw, 'total', 0)}
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
     if platform.system() == 'Linux':
         try:
@@ -31834,7 +32030,8 @@ def _safe_memory_info():
             swap_total = int(_re.search(r'SwapTotal:\s+(\d+)', mm).group(1)) * 1024
             percent = round((1.0 - (m_avail / m_total)) * 100.0, 1) if m_total > 0 else 0.0
             return {'total': m_total, 'available': m_avail, 'percent': percent, 'swap_total': swap_total}
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
     return {'total': 0, 'available': 0, 'percent': 0.0, 'swap_total': 0}
 
@@ -31856,9 +32053,11 @@ def _safe_temperatures():
                     with open(ttype, 'r') as th: label = th.read().strip()
                 name = label or os.path.basename(zone)
                 out.setdefault(name, []).append({'current': t, 'label': label})
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 continue
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
     return out
 
@@ -31878,7 +32077,8 @@ def live_system_identity_clock():
             idle = nums[3] + (nums[4] if len(nums) > 4 else 0)
             total = sum(nums)
             return total, idle
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             return 0, 0
 
     def _read_proc_net_io():
@@ -31892,7 +32092,8 @@ def live_system_identity_clock():
                     recv += float(parts[1])
                     sent += float(parts[9])
             return recv, sent
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             return 0.0, 0.0
 
     # subprocess-based fallbacks (Windows/macOS) for live ticker metrics
@@ -31909,7 +32110,8 @@ def live_system_identity_clock():
                 m = re.search(r'CPU usage:\s*([\d\.]+)% user, ([\d\.]+)% sys', out)
                 if m:
                     return round(float(m.group(1)) + float(m.group(2)), 1)
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
         return 0.0
 
@@ -31940,7 +32142,8 @@ def live_system_identity_clock():
                 total_pages = free + active
                 if total_pages:
                     return round((active / total_pages) * 100, 1)
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
         return 0.0
 
@@ -31964,9 +32167,11 @@ def live_system_identity_clock():
                         try:
                             recv += float(cols[6])
                             sent += float(cols[9])
-                        except Exception:
+                        except Exception as _exc:
+                            _syn_log_quiet(_exc)
                             pass
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
         return recv, sent
 
@@ -31986,7 +32191,8 @@ def live_system_identity_clock():
                             size = float(size)
                             used += (size - free)
                             total += size
-                        except Exception:
+                        except Exception as _exc:
+                            _syn_log_quiet(_exc)
                             pass
                 if total > 0:
                     return round((used / total) * 100, 1)
@@ -31997,7 +32203,8 @@ def live_system_identity_clock():
                     vals = parts[1].split()
                     if len(vals) >= 5:
                         return float(vals[4].strip('%'))
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
         return 0.0
         try:
@@ -32015,7 +32222,8 @@ def live_system_identity_clock():
                 rx += int(parts[1])
                 tx += int(parts[9])
             return rx, tx
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             return 0, 0
 
     # initial net snapshot
@@ -32168,7 +32376,9 @@ def live_system_identity_clock():
                             core_vals.append(val)
                 if core_vals:
                     avg_temp_display = f"{sum(core_vals) / len(core_vals):.1f}\u00b0{temp_unit}"
-        except: pass
+        except BaseException as _exc:
+            _syn_log_quiet(_exc)
+            pass
 
         # A feature may have opened during the second above: leave its screen alone.
         if stop_clock or my_token != _clock_token:
@@ -32210,7 +32420,8 @@ def convert_to_ascii(url, width=50):
                 line += f"\033[38;5;{color_code}m{char}"
             ascii_lines.append(line + RESET)
         return ascii_lines
-    except:
+    except BaseException as _exc:
+        _syn_log_quiet(_exc)
         return [f"{COLORS['1'][0]}[ ❌ Image Load Failed ]{RESET}"]
 
 def _open_url(url):
@@ -32276,7 +32487,8 @@ def launch_htop_monitor():
         time.sleep(0.5)
         try:
             subprocess.call(['htop'])
-        except:
+        except BaseException as _exc:
+            _syn_log_quiet(_exc)
             pass
     else:
         print(f"{COLORS['1'][0]}❌ Htop not installed{RESET}")
@@ -32292,7 +32504,8 @@ def launch_gtop_monitor():
         time.sleep(0.5)
         try:
             subprocess.call(['gtop'])
-        except:
+        except BaseException as _exc:
+            _syn_log_quiet(_exc)
             pass
     else:
         print(f"{COLORS['1'][0]}❌ Gtop not installed{RESET}")
@@ -32308,7 +32521,8 @@ def launch_btop_monitor():
         time.sleep(0.5)
         try:
             subprocess.call(['btop'])
-        except:
+        except BaseException as _exc:
+            _syn_log_quiet(_exc)
             pass
     else:
         print(f"{COLORS['1'][0]}❌ Btop++ not installed{RESET}")
@@ -33131,7 +33345,8 @@ def feature_process_search():
                     print(f"CWD: {p.cwd()}")
                     try:
                         print("Cmdline:", " ".join(p.cmdline()))
-                    except Exception:
+                    except Exception as _exc:
+                        _syn_log_quiet(_exc)
                         pass
                     try:
                         files = p.open_files()[:10]
@@ -33139,7 +33354,8 @@ def feature_process_search():
                             print("Open Files:")
                             for f in files:
                                 print(f"  {f.path}")
-                    except Exception:
+                    except Exception as _exc:
+                        _syn_log_quiet(_exc)
                         pass
                 except Exception as e:
                     print(f"❌ Error: {e}")
@@ -33186,7 +33402,9 @@ def feature_process_search():
                             try:
                                 if not target or target in p.info['name'].lower():
                                     procs.append(p.info)
-                            except: continue
+                            except BaseException as _exc:
+                                _syn_log_quiet(_exc)
+                                continue
 
                         procs.sort(key=lambda x: x[sort_by] or 0, reverse=True)
 
@@ -33226,7 +33444,9 @@ def feature_process_search():
                         try:
                             if not target or target in p.info['name'].lower():
                                 procs.append(p.info)
-                        except: continue
+                        except BaseException as _exc:
+                            _syn_log_quiet(_exc)
+                            continue
 
                     procs.sort(key=lambda x: x[sort_by] or 0, reverse=True)
 
@@ -33373,7 +33593,8 @@ def feature_disk_io_report():
                     try:
                         io = proc.io_counters()
                         processes.append((proc.info['name'], io.read_bytes + io.write_bytes))
-                    except:
+                    except BaseException as _exc:
+                        _syn_log_quiet(_exc)
                         pass
 
                 top_procs = sorted(processes, key=lambda x: x[1], reverse=True)[:5]
@@ -33632,7 +33853,8 @@ def feature_network_toolkit():
                     print("✅ tcpdump is available")
                 else:
                     print("⚠️ tcpdump not found - install with: apt install tcpdump")
-            except:
+            except BaseException as _exc:
+                _syn_log_quiet(_exc)
                 pass
             input(f"\n{BOLD}[ Press Enter to return... ]{RESET}")
         elif net_choice == '4':
@@ -33715,7 +33937,9 @@ def feature_network_toolkit():
                     try:
                         p = psutil.Process(pid)
                         print(f"{pid:<10} | {count:<12} | {p.name()}")
-                    except: pass
+                    except BaseException as _exc:
+                        _syn_log_quiet(_exc)
+                        pass
             except Exception as e:
                 print(f"❌ Error: {e}")
             input(f"\n{BOLD}[ Press Enter to return... ]{RESET}")
@@ -33728,7 +33952,8 @@ def feature_network_toolkit():
                         connections = proc.net_connections()
                         if connections:
                             processes.append((proc.info['name'], len(connections)))
-                    except:
+                    except BaseException as _exc:
+                        _syn_log_quiet(_exc)
                         pass
 
                 top_procs = sorted(processes, key=lambda x: x[1], reverse=True)[:10]
@@ -33781,7 +34006,8 @@ def feature_network_toolkit():
                         if subprocess.call(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0:
                             found_hosts.append(target)
                             print(f"🟢 Found: {target}")
-                    except:
+                    except BaseException as _exc:
+                        _syn_log_quiet(_exc)
                         pass
                 print(f"\n✅ Scan complete. Found {len(found_hosts)} active hosts.")
             except Exception as e:
@@ -33920,7 +34146,8 @@ def feature_terminal_trove():
             _DISTRO = "macos"
             _DISTRO_FAMILY = "macos"
             _PKG_MGR = "brew" if shutil.which("brew") else ""
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
 
     # ── sudo helper: prompt once, reuse credential ────────────────────
@@ -34598,7 +34825,8 @@ def feature_terminal_trove():
         try:
             with open(_REGISTRY, "r") as f:
                 return _json.load(f)
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             return {}
 
     def _reg_save(reg):
@@ -34606,7 +34834,8 @@ def feature_terminal_trove():
         try:
             with open(_REGISTRY, "w") as f:
                 _json.dump(reg, f, indent=1)
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
 
     def _reg_set(name, **kw):
@@ -34823,7 +35052,8 @@ def feature_terminal_trove():
                 info["pacman"] = m.group(1)
 
             return info
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             return info
 
     def _scrape_repo(name):
@@ -34870,7 +35100,8 @@ def feature_terminal_trove():
                                       headers={"User-Agent": "pythonOS/1.0"})
                     if r3.status_code == 200:
                         text += "\n" + r3.text
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     pass
 
             # Parse install commands from README text
@@ -34910,7 +35141,8 @@ def feature_terminal_trove():
             if found:
                 print(f"  \U0001f50d GitHub README found: {', '.join(f'{k}={info[k]}' for k in found)}")
             return info
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             return info
 
     def _scrape_from_source_instructions(name, repo_url=None):
@@ -35035,7 +35267,8 @@ def feature_terminal_trove():
                 if cmds:
                     print(f"  \U0001f50d Found git clone on Terminal Trove page ({len(cmds)} cmds)")
                     return cmds
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
 
         # ── 2. Scrape GitHub README ────────────────────────────────
@@ -35074,7 +35307,8 @@ def feature_terminal_trove():
                             if cmds:
                                 print(f"  \U0001f50d Found 'From Source' in {sub} ({len(cmds)} cmds)")
                                 return cmds
-                    except Exception:
+                    except Exception as _exc:
+                        _syn_log_quiet(_exc)
                         pass
 
                 # Fallback: no 'From Source' heading — look for any git clone
@@ -35083,7 +35317,8 @@ def feature_terminal_trove():
                     if cmds:
                         print(f"  \U0001f50d Found git clone in GitHub README ({len(cmds)} cmds)")
                         return cmds
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
 
         # ── 3. Last resort: if we have a repo URL, just git clone it ──
@@ -35662,7 +35897,8 @@ def feature_terminal_trove():
                         and ("import" in head) and ("from " in head or
                              "sys.exit" in head)):
                     _is_pip_script = True
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
 
             if _is_pip_script:
@@ -35714,7 +35950,8 @@ def feature_terminal_trove():
             with open(script_path, "w") as f:
                 f.writelines(lines)
             os.chmod(script_path, 0o755)
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass  # non-critical, _run() also sets PYTHONPATH
 
     # ── helper: pip / package-manager install ──────────────────────────
@@ -35931,7 +36168,8 @@ def feature_terminal_trove():
                                 exe = ln
                                 actual_bin = os.path.basename(ln)
                                 break
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     pass
             if exe:
                 lnk = os.path.join(_BIN, name)
@@ -35982,7 +36220,8 @@ def feature_terminal_trove():
                                 exe = ln
                                 actual_bin = os.path.basename(ln)
                                 break
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     pass
             if exe:
                 lnk = os.path.join(_BIN, name)
@@ -36034,7 +36273,8 @@ def feature_terminal_trove():
                                     exe = fp
                                     actual_bin = os.path.basename(fp)
                                     break
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     pass
             if exe:
                 lnk = os.path.join(_BIN, name)
@@ -36748,7 +36988,8 @@ def _wifi_scan_nmcli():
                     "channel": parts[4]
                 })
         return networks
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return []
 
 def _wifi_connect_nmcli(ssid, password=None):
@@ -36761,6 +37002,7 @@ def _wifi_connect_nmcli(ssid, password=None):
         out = subprocess.check_output(cmd, stderr=subprocess.STDOUT, timeout=15)
         return out.decode("utf-8", errors="ignore")
     except Exception as e:
+        _syn_log_quiet(e)
         return f"[!] Connect error: {e}"
 
 def _wifi_hotspot_nmcli(iface, ssid, password):
@@ -36773,6 +37015,7 @@ def _wifi_hotspot_nmcli(iface, ssid, password):
         out = subprocess.check_output(cmd, stderr=subprocess.STDOUT, timeout=15)
         return out.decode("utf-8", errors="ignore")
     except Exception as e:
+        _syn_log_quiet(e)
         return f"[!] Hotspot error: {e}"
 
 def _wifi_repeater_nmcli(iface, ssid, password):
@@ -36797,6 +37040,7 @@ def _wifi_repeater_nmcli(iface, ssid, password):
         out = subprocess.check_output(["nmcli", "connection", "up", "wifi-repeater"], stderr=subprocess.STDOUT, timeout=15)
         return out.decode("utf-8", errors="ignore")
     except Exception as e:
+        _syn_log_quiet(e)
         return f"[!] Repeater error: {e}"
 
 def _get_wifi_app_recommendations():
@@ -37198,7 +37442,8 @@ def _bluetoothctl_run(commands, timeout=8):
     except subprocess.TimeoutExpired:
         try:
             proc.kill()
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
         return "[!] bluetoothctl timed out."
 
@@ -37777,7 +38022,8 @@ def feature_environment_probe():
             save_log_file("system", "Environment_Probe", payload, prompt_user=True)
             try:
                 log_to_database("system", "Environment_Probe", payload, status="success")
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
             input(f"\n{BOLD}[ ✅ Probe Complete. Press Enter... ]{RESET}")
 
@@ -37842,7 +38088,8 @@ def feature_hardware_serials():
             save_log_file("hardware", "Hardware_Identity", payload, prompt_user=True)
             try:
                 log_to_database("hardware", "Hardware_Identity", payload, status="success")
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
             input(f"\n{BOLD}[ ✅ Hardware Probe Finished. Press Enter... ]{RESET}")
 
@@ -37923,7 +38170,9 @@ class ScienceConsole:
             a, b = np.array([[eq1[0], eq1[1]], [eq2[0], eq2[1]]]), np.array([eq1[2], eq2[2]])
             res = np.linalg.solve(a, b)
             return f"x={res[0]:.2f}, y={res[1]:.2f}"
-        except: return "Check solve() args"
+        except BaseException as _exc:
+            _syn_log_quiet(_exc)
+            return "Check solve() args"
 
     def ai_preprocess(self, expr):
         expr = expr.replace("^", "**")
@@ -37937,7 +38186,9 @@ class ScienceConsole:
         try:
             ctx = {**self.base_namespace, **self.user_vars, "x": x, "t": t, "solve": self.solve_linear}
             return eval(expr, {"__builtins__": None}, ctx)
-        except: return None
+        except BaseException as _exc:
+            _syn_log_quiet(_exc)
+            return None
 
     def draw_input(self, win):
         h, w = win.getmaxyx()
@@ -37959,7 +38210,9 @@ class ScienceConsole:
         mid = w // 2
         for y in range(1, h-1):
             try: win.addch(y, mid, SAFE_ACS_VLINE)
-            except: pass
+            except BaseException as _exc:
+                _syn_log_quiet(_exc)
+                pass
         win.addstr(0, 2, " 📖 SYNTAX ")
         guide = ["POWER: x^3", "COEFF: 2x", "TERMS: x y", "SYSTEM: solve()"]
         for i, line in enumerate(guide): win.addstr(1 + i, 1, line[:mid-2], safe_color_pair(1))
@@ -37986,10 +38239,14 @@ class ScienceConsole:
         mid_y, mid_x = h // 2, w // 2
         for x_p in range(1, w-1):
             try: win.addch(mid_y, x_p, SAFE_ACS_HLINE, SAFE_A_DIM)
-            except: pass
+            except BaseException as _exc:
+                _syn_log_quiet(_exc)
+                pass
         for y_p in range(1, h-1):
             try: win.addch(y_p, mid_x, SAFE_ACS_VLINE, SAFE_A_DIM)
-            except: pass
+            except BaseException as _exc:
+                _syn_log_quiet(_exc)
+                pass
         for x_pixel in range(1, w - 1):
             x_val = (x_pixel - mid_x) * (0.15 / self.zoom) + self.offset_x
             y_val = self.safe_eval(self.active_func, x=x_val, t=self.frame * 0.1)
@@ -38008,7 +38265,8 @@ class ScienceConsole:
                 curses.init_pair(3, curses.COLOR_MAGENTA, curses.COLOR_BLACK)
                 curses.init_pair(4, curses.COLOR_YELLOW, curses.COLOR_BLACK)
                 curses.init_pair(5, curses.COLOR_WHITE, curses.COLOR_BLACK)
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
         stdscr.nodelay(True); stdscr.keypad(True); curses.curs_set(0)
         while True:
@@ -39085,7 +39343,8 @@ def calc_sat_intercept_from_tle(name: str, line1: str, line2: str, lat: float, l
                         tpeak = ts.now()
                     sub = sat.at(tpeak).subpoint()
                     result['subpoint'] = {'lat': sub.latitude.degrees, 'lon': sub.longitude.degrees, 'height_km': sub.elevation.km}
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     pass
 
             # ASCII sparkline for elevation over time
@@ -39299,7 +39558,8 @@ def _scan_doc_library(base_dir=DB_DIR):
                     "mtime": stat.st_mtime,
                 })
                 track_file(path, file_type=doc_type, metadata={"extension": ext})
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 continue
     docs.sort(key=lambda d: d.get("mtime", 0), reverse=True)
     return docs
@@ -39346,7 +39606,8 @@ def _read_text_file(path):
         try:
             with open(path, "r", encoding=enc, errors="replace") as f:
                 return f.read(), None
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             continue
     return None, "Unsupported text encoding"
 
@@ -39356,7 +39617,8 @@ def _strip_html(html):
         soup = BeautifulSoup(html, "html.parser")
         text = soup.get_text("\n")
         return text if isinstance(text, str) else str(text)
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return re.sub(r"<[^>]+>", " ", html)
 
 def _read_pdf(path):
@@ -39381,7 +39643,8 @@ def _read_pdf(path):
                     break
                 parts.append(page.extract_text() or "")
             return "\n".join(parts), None
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             return None, "Install 'pymupdf' or 'PyPDF2' to read PDFs"
 
 def _pandoc_to_text(path, output_format="markdown"):
@@ -39398,7 +39661,8 @@ def _pandoc_to_text(path, output_format="markdown"):
         if result.returncode != 0:
             return None, result.stderr.strip() or "Pandoc conversion failed"
         return result.stdout, None
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return None, "Pandoc conversion failed"
 
 def _read_doc(path):
@@ -39414,7 +39678,8 @@ def _read_doc(path):
             )
             if result.returncode == 0 and result.stdout.strip():
                 return result.stdout, None
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
     catdoc = shutil.which("catdoc")
     if catdoc:
@@ -39428,7 +39693,8 @@ def _read_doc(path):
             )
             if result.returncode == 0 and result.stdout.strip():
                 return result.stdout, None
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
     if doc_word_render_mode == "plain":
         return None, "Install 'antiword' or 'catdoc' for .doc (plain mode)"
@@ -39459,7 +39725,8 @@ def _read_epub(path):
             content = item.get_content().decode("utf-8", errors="ignore")
             parts.append(_strip_html(content))
         return "\n".join(parts), None
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return None, "Install 'ebooklib' to read .epub"
 
 def _read_mobi(path):
@@ -39467,7 +39734,8 @@ def _read_mobi(path):
         textract = importlib.import_module("textract")
         text = textract.process(path).decode("utf-8", errors="ignore")
         return text, None
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
     try:
         mobi = importlib.import_module("mobi")
@@ -39481,7 +39749,8 @@ def _read_mobi(path):
                             data, _ = _read_text_file(full_path)
                             if data:
                                 return data, None
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
     return None, "Install 'textract' or 'mobi' to read .mobi"
 
@@ -39502,7 +39771,8 @@ def _read_csv(path, delimiter=None):
                 if i >= 50:
                     break
         return rows, None
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return None, "Unable to read CSV file"
 
 def _read_excel(path):
@@ -39518,7 +39788,8 @@ def _read_excel(path):
                 if i >= 50:
                     break
             return rows, None
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             return None, "Install 'openpyxl' to read .xlsx"
     try:
         xlrd = importlib.import_module("xlrd")
@@ -39528,7 +39799,8 @@ def _read_excel(path):
         for r in range(min(sheet.nrows, 50)):
             rows.append([str(cell.value) for cell in sheet.row(r)])
         return rows, None
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return None, "Install 'xlrd' to read .xls"
 
 def _render_table(rows, max_cols=8, max_width=20):
@@ -39743,7 +40015,8 @@ def _run_system_viewer(path):
 def _is_long_text(path, size_threshold=65536):
     try:
         return os.path.getsize(path) >= size_threshold
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return False
 
 def _view_file_auto(path):
@@ -39766,7 +40039,8 @@ def _view_file_auto(path):
                 return
             subprocess.call(["cmd", "/c", "type", path])
             return
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
     if shutil.which("more"):
         subprocess.call(["more", path])
@@ -39970,7 +40244,8 @@ def load_plugins():
             print(f"[🔌 Plugin Error] {name}: {e}")
             try:
                 log_to_database("general", f"Plugin_Load_{name}", str(e), status="error")
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
 
 def _build_plugin_context(sandboxed):
@@ -40474,7 +40749,8 @@ def feature_plugin_center():
             log_to_database("general", f"Plugin_{plugin_name}", error_payload, file_path=file_path, status="error")
         else:
             log_to_database("general", f"Plugin_{plugin_name}", log_data, status="success")
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
 
     input("\n[ ⌨️ Press Enter to return... ]")
@@ -40500,7 +40776,8 @@ def _webssh_is_installed():
 def _webssh_parse_url(url):
     try:
         return urlparse(url)
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return None
 
 def _webssh_host_port(parsed):
@@ -40519,7 +40796,8 @@ def _webssh_is_running(host, port, timeout=0.6):
     try:
         with socket.create_connection((host, port), timeout=timeout):
             return True
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return False
 
 def _webssh_url_for_client(url, ip_addr):
@@ -41087,7 +41365,8 @@ def feature_textual_media_lounge(start_dir=None, screenshot_path=None):
             if self.audio_ready:
                 try:
                     pygame.mixer.music.set_volume(self._volume)
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     pass
 
         def compose(self) -> ComposeResult:
@@ -41158,7 +41437,8 @@ def feature_textual_media_lounge(start_dir=None, screenshot_path=None):
                     bar = "█" * filled + "━" * (40 - filled)
                     time_str = f"{int(elapsed // 60)}:{int(elapsed % 60):02d} / {int(self._duration // 60)}:{int(self._duration % 60):02d}"
                     self.query_one("#progress-bar", Static).update(f"{bar} {time_str}")
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
 
         def _update_playlist_display(self):
@@ -41326,7 +41606,8 @@ def feature_textual_media_lounge(start_dir=None, screenshot_path=None):
                 pygame.mixer.music.set_volume(self._volume)
                 self.query_one("#volume-display", Static).update(f"Vol: {int(self._volume * 100)}%")
                 self._log(f"🔊 Volume: {int(self._volume * 100)}%")
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
 
         def toggle_audio(self):
@@ -41677,7 +41958,9 @@ def feature_textual_widget_board(screenshot_path=None):
                 return f"expression too long (max {MAX_EXPRESSION_LENGTH} characters)"
             tree = ast.parse(expr, mode="eval")
             return _eval(tree)
-        except Exception as exc:  # pragma: no cover - interactive widget
+        except Exception as exc:
+            _syn_log_quiet(exc)
+            # pragma: no cover - interactive widget
             return f"invalid expression or unsupported operation: {exc}"
 
     class CalculatorWidget(Static):
@@ -41754,7 +42037,8 @@ def feature_textual_widget_board(screenshot_path=None):
                         self.variables[var_name] = float(result)
                         self.history.append(f"{var_name} = {result}")
                         return f"{var_name} = {result}"
-                    except:
+                    except BaseException as _exc:
+                        _syn_log_quiet(_exc)
                         return f"Could not assign variable: {result}"
 
                 # Check for special commands
@@ -41796,6 +42080,7 @@ def feature_textual_widget_board(screenshot_path=None):
                 return str(result)
 
             except Exception as e:
+                _syn_log_quiet(e)
                 return f"Error: {e}"
 
         def _handle_plot(self, expr: str, has_plotext: bool) -> str:
@@ -41849,6 +42134,7 @@ def feature_textual_widget_board(screenshot_path=None):
                 return f"Graph of {func_str}:\n\n{plot_str}"
 
             except Exception as e:
+                _syn_log_quiet(e)
                 return f"Plot error: {e}"
 
         def _handle_derivative(self, expr: str) -> str:
@@ -41877,6 +42163,7 @@ def feature_textual_widget_board(screenshot_path=None):
                     return "Symbolic math requires 'sympy'. Install: pip install sympy"
 
             except Exception as e:
+                _syn_log_quiet(e)
                 return f"Derivative error: {e}"
 
         def _handle_integral(self, expr: str) -> str:
@@ -41901,6 +42188,7 @@ def feature_textual_widget_board(screenshot_path=None):
                     return "Symbolic math requires 'sympy'. Install: pip install sympy"
 
             except Exception as e:
+                _syn_log_quiet(e)
                 return f"Integration error: {e}"
 
         def _handle_solve(self, expr: str) -> str:
@@ -41932,6 +42220,7 @@ def feature_textual_widget_board(screenshot_path=None):
                     return "Equation solving requires 'sympy'. Install: pip install sympy"
 
             except Exception as e:
+                _syn_log_quiet(e)
                 return f"Solve error: {e}"
 
         def _handle_expand(self, expr: str) -> str:
@@ -41955,6 +42244,7 @@ def feature_textual_widget_board(screenshot_path=None):
                     return "Algebra requires 'sympy'. Install: pip install sympy"
 
             except Exception as e:
+                _syn_log_quiet(e)
                 return f"Expand error: {e}"
 
         def _handle_factor(self, expr: str) -> str:
@@ -41978,6 +42268,7 @@ def feature_textual_widget_board(screenshot_path=None):
                     return "Algebra requires 'sympy'. Install: pip install sympy"
 
             except Exception as e:
+                _syn_log_quiet(e)
                 return f"Factor error: {e}"
 
         @on(Button.Pressed, "#calc-run")
@@ -42087,7 +42378,8 @@ def feature_textual_widget_board(screenshot_path=None):
                 except Exception:
                     try:
                         pygame.mixer.init(44100, -16, 2, 2048)
-                    except Exception:
+                    except Exception as _exc:
+                        _syn_log_quiet(_exc)
                         pass
                 self._pygame = pygame
                 self.audio_ready = True
@@ -42180,7 +42472,8 @@ def feature_textual_widget_board(screenshot_path=None):
                 # Set input field to selected file
                 try:
                     self.query_one("#mp3-path", Input).value = item['path']
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     pass
                 self._show_browser = False
                 self.refresh()
@@ -42191,7 +42484,8 @@ def feature_textual_widget_board(screenshot_path=None):
             except Exception:
                 try:
                     log_widget = self.query_one("#mp3-log", Static)
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     return
             if hasattr(log_widget, "write"):
                 log_widget.write(message)
@@ -42203,7 +42497,8 @@ def feature_textual_widget_board(screenshot_path=None):
                 try:
                     current = log_widget.renderable if hasattr(log_widget, 'renderable') else str(log_widget)
                     log_widget.update(f"{current}\n{message}")
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     pass
 
         def _load_audio(self, path):
@@ -42271,7 +42566,8 @@ def feature_textual_widget_board(screenshot_path=None):
             path = self._search_results[idx]
             try:
                 self.query_one("#mp3-path", Input).value = path
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
             self._search_results = []
             self.refresh()
@@ -42311,7 +42607,8 @@ def feature_textual_widget_board(screenshot_path=None):
                 try:
                     self._pygame.mixer.music.stop()
                     self._pygame.mixer.quit()
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     pass
 
     class ASCIIVideoPlayerWidget(Static):
@@ -42341,7 +42638,8 @@ def feature_textual_widget_board(screenshot_path=None):
             for pattern in common_paths:
                 try:
                     self.video_library.extend(glob.glob(pattern, recursive=True)[:50])
-                except:
+                except BaseException as _exc:
+                    _syn_log_quiet(_exc)
                     pass
             self.video_library = list(set(self.video_library))[:100]
 
@@ -42404,7 +42702,8 @@ def feature_textual_widget_board(screenshot_path=None):
             try:
                 self.query_one("#player-display", Static).update(display_text)
                 self.query_one("#player-controls", Static).update(control_text)
-            except:
+            except BaseException as _exc:
+                _syn_log_quiet(_exc)
                 pass
 
             if self.is_playing:
@@ -42497,7 +42796,8 @@ def feature_textual_widget_board(screenshot_path=None):
 
             try:
                 self.query_one("#browser-display", Static).update(display_text)
-            except:
+            except BaseException as _exc:
+                _syn_log_quiet(_exc)
                 pass
 
         @on(Input.Submitted, "#browser-url-input")
@@ -42576,7 +42876,8 @@ def feature_textual_widget_board(screenshot_path=None):
             try:
                 display_widget = self.query_one("#notes-display", Static)
                 display_widget.update(display_text)
-            except:
+            except BaseException as _exc:
+                _syn_log_quiet(_exc)
                 pass
 
         def _write_note(self, message):
@@ -42590,7 +42891,8 @@ def feature_textual_widget_board(screenshot_path=None):
             """Handle note input"""
             try:
                 note = self.query_one("#note-input", Input).value.strip()
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 return
             if not note:
                 return
@@ -42614,7 +42916,8 @@ def feature_textual_widget_board(screenshot_path=None):
 
             try:
                 self.query_one("#note-input", Input).value = ""
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
 
     class StopwatchWidget(Static):
@@ -42660,7 +42963,8 @@ def feature_textual_widget_board(screenshot_path=None):
         def on_mount(self):
             try:
                 psutil.cpu_percent(interval=None)
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
             self.set_interval(1.0, self._refresh_stats)
 
@@ -42745,10 +43049,12 @@ def feature_textual_widget_board(screenshot_path=None):
                 try:
                     display_widget = self.query_one("#stats-display", Static)
                     display_widget.update(content)
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     pass
 
             except Exception as e:
+                _syn_log_quiet(e)
                 pass
                 pass
 
@@ -42762,7 +43068,8 @@ def feature_textual_widget_board(screenshot_path=None):
             try:
                 from pythonOS_data.textual_3d_viewer import Textual3DDashboard
                 self._viewer_instance = Textual3DDashboard()
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
 
         def compose(self) -> ComposeResult:
@@ -42797,7 +43104,8 @@ def feature_textual_widget_board(screenshot_path=None):
                 overall = (cpu_score + mem_score + disk_score) / 3
 
                 return overall, cpu_score, mem_score, disk_score
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 return 50, 50, 50, 50
 
         def _progress_bar(self, score, width=35):
@@ -42865,7 +43173,8 @@ def feature_textual_widget_board(screenshot_path=None):
 
             try:
                 self.query_one("#health-display", Static).update(content)
-            except:
+            except BaseException as _exc:
+                _syn_log_quiet(_exc)
                 pass
 
     class APIMetricsWidget(Static):
@@ -42959,13 +43268,15 @@ def feature_textual_widget_board(screenshot_path=None):
 
                 try:
                     self.query_one("#process-display", Static).update(content)
-                except:
+                except BaseException as _exc:
+                    _syn_log_quiet(_exc)
                     pass
 
             except Exception as e:
                 try:
                     self.query_one("#process-display", Static).update(f"⚙️ Process Monitor\n\nError: {str(e)[:50]}")
-                except:
+                except BaseException as _exc:
+                    _syn_log_quiet(_exc)
                     pass
 
     class NetworkMonitorWidget(Static):
@@ -43047,13 +43358,15 @@ def feature_textual_widget_board(screenshot_path=None):
 
                 try:
                     self.query_one("#network-display", Static).update(content)
-                except:
+                except BaseException as _exc:
+                    _syn_log_quiet(_exc)
                     pass
 
             except Exception as e:
                 try:
                     self.query_one("#network-display", Static).update(f"🌐 Network Monitor\n\nError: {str(e)[:50]}")
-                except:
+                except BaseException as _exc:
+                    _syn_log_quiet(_exc)
                     pass
 
     class SystemInfoWidget(Static):
@@ -43145,14 +43458,16 @@ def feature_textual_widget_board(screenshot_path=None):
 
                 try:
                     self.query_one("#sysinfo-display", Static).update(content)
-                except:
+                except BaseException as _exc:
+                    _syn_log_quiet(_exc)
                     pass
 
             except Exception as e:
                 error_msg = f"🖥️ System Info\n\nError: {str(e)[:80]}"
                 try:
                     self.query_one("#sysinfo-display", Static).update(error_msg)
-                except:
+                except BaseException as _exc:
+                    _syn_log_quiet(_exc)
                     pass
 
     class WeatherWidget(Static):
@@ -43196,7 +43511,8 @@ def feature_textual_widget_board(screenshot_path=None):
             )
             try:
                 self.query_one("#weather-display", Static).update(content)
-            except:
+            except BaseException as _exc:
+                _syn_log_quiet(_exc)
                 pass
     # ════════════════════════════════════════════════════════════════
     # COMMAND CENTER WIDGET SUITE - All menu options as widgets
@@ -43250,7 +43566,8 @@ def feature_textual_widget_board(screenshot_path=None):
 
             try:
                 self.query_one("#colors-display", Static).update(colors_text)
-            except:
+            except BaseException as _exc:
+                _syn_log_quiet(_exc)
                 pass
 
     class SecurityAuditWidget(Static):
@@ -43288,7 +43605,8 @@ def feature_textual_widget_board(screenshot_path=None):
 
             try:
                 self.query_one("#security-display", Static).update(security_text)
-            except:
+            except BaseException as _exc:
+                _syn_log_quiet(_exc)
                 pass
 
     class EnvironmentProbeWidget(Static):
@@ -43327,7 +43645,8 @@ def feature_textual_widget_board(screenshot_path=None):
 
             try:
                 self.query_one("#env-display", Static).update(env_text)
-            except:
+            except BaseException as _exc:
+                _syn_log_quiet(_exc)
                 pass
 
     class WeatherLiveWidget(Static):
@@ -43356,7 +43675,8 @@ def feature_textual_widget_board(screenshot_path=None):
             )
             try:
                 self.query_one("#weather-live-display", Static).update(weather_text)
-            except:
+            except BaseException as _exc:
+                _syn_log_quiet(_exc)
                 pass
     class AIProbeWidget(Static):
         """AI System Capabilities & Status"""
@@ -43392,7 +43712,8 @@ def feature_textual_widget_board(screenshot_path=None):
 
             try:
                 self.query_one("#aiprobe-display", Static).update(ai_text)
-            except:
+            except BaseException as _exc:
+                _syn_log_quiet(_exc)
                 pass
 
     class CalendarWidget(Static):
@@ -43419,7 +43740,8 @@ def feature_textual_widget_board(screenshot_path=None):
             )
             try:
                 self.query_one("#calendar-display", Static).update(cal_text)
-            except:
+            except BaseException as _exc:
+                _syn_log_quiet(_exc)
                 pass
     class LatencyMonitorWidget(Static):
         """Network Latency & Performance Monitor"""
@@ -43453,7 +43775,8 @@ def feature_textual_widget_board(screenshot_path=None):
             )
             try:
                 self.query_one("#latency-display", Static).update(latency_text)
-            except:
+            except BaseException as _exc:
+                _syn_log_quiet(_exc)
                 pass
     class WiFiToolsWidget(Static):
         """WiFi Networks & Connectivity Tools"""
@@ -43482,7 +43805,8 @@ def feature_textual_widget_board(screenshot_path=None):
             )
             try:
                 self.query_one("#wifi-display", Static).update(wifi_text)
-            except:
+            except BaseException as _exc:
+                _syn_log_quiet(_exc)
                 pass
     class AICommandCenterWidget(Static):
         """Real AI status and usage"""
@@ -43524,7 +43848,8 @@ def feature_textual_widget_board(screenshot_path=None):
             )
             try:
                 self.query_one("#bluetooth-display", Static).update(bt_text)
-            except:
+            except BaseException as _exc:
+                _syn_log_quiet(_exc)
                 pass
     class TrafficMonitorWidget(Static):
         """Network Traffic & Bandwidth Monitor"""
@@ -43562,7 +43887,8 @@ def feature_textual_widget_board(screenshot_path=None):
                 )
             try:
                 self.query_one("#traffic-display", Static).update(traffic_text)
-            except:
+            except BaseException as _exc:
+                _syn_log_quiet(_exc)
                 pass
     class PyPowerWidget(Static):
         """Python Power Tools & Scripting Environment"""
@@ -43598,7 +43924,8 @@ def feature_textual_widget_board(screenshot_path=None):
 
             try:
                 self.query_one("#pypower-display", Static).update(py_text)
-            except:
+            except BaseException as _exc:
+                _syn_log_quiet(_exc)
                 pass
 
     class DownloadCenterWidget(Static):
@@ -43633,7 +43960,8 @@ def feature_textual_widget_board(screenshot_path=None):
 
             try:
                 self.query_one("#download-display", Static).update(downloads_text)
-            except:
+            except BaseException as _exc:
+                _syn_log_quiet(_exc)
                 pass
 
     class PackageManagerWidget(Static):
@@ -43665,7 +43993,8 @@ def feature_textual_widget_board(screenshot_path=None):
                 text = f"Package manager widget error: {e}"
             try:
                 self.query_one("#pkg-display", Static).update(text)
-            except:
+            except BaseException as _exc:
+                _syn_log_quiet(_exc)
                 pass
 
     class DiskIOAnalyzerWidget(Static):
@@ -43701,7 +44030,8 @@ def feature_textual_widget_board(screenshot_path=None):
             )
             try:
                 self.query_one("#diskio-display", Static).update(disk_io_text)
-            except:
+            except BaseException as _exc:
+                _syn_log_quiet(_exc)
                 pass
     class LogViewerWidget(Static):
         """System & Application Logs Viewer"""
@@ -43737,7 +44067,8 @@ def feature_textual_widget_board(screenshot_path=None):
 
             try:
                 self.query_one("#logview-display", Static).update(logs_text)
-            except:
+            except BaseException as _exc:
+                _syn_log_quiet(_exc)
                 pass
 
     class TextEditorWidget(Static):
@@ -43774,7 +44105,8 @@ def feature_textual_widget_board(screenshot_path=None):
 
             try:
                 self.query_one("#texteditor-display", Static).update(editor_text)
-            except:
+            except BaseException as _exc:
+                _syn_log_quiet(_exc)
                 pass
 
     class TUIToolsWidget(Static):
@@ -43813,7 +44145,8 @@ def feature_textual_widget_board(screenshot_path=None):
 
             try:
                 self.query_one("#tuitools-display", Static).update(tui_text)
-            except:
+            except BaseException as _exc:
+                _syn_log_quiet(_exc)
                 pass
 
     class RAMDriveWidget(Static):
@@ -43854,7 +44187,8 @@ def feature_textual_widget_board(screenshot_path=None):
 
             try:
                 self.query_one("#ramdrive-display", Static).update(ramdrive_text)
-            except:
+            except BaseException as _exc:
+                _syn_log_quiet(_exc)
                 pass
 
     class PerformanceStatsWidget(Static):
@@ -43902,7 +44236,8 @@ def feature_textual_widget_board(screenshot_path=None):
 
             try:
                 self.query_one("#health2-display", Static).update(health_text)
-            except:
+            except BaseException as _exc:
+                _syn_log_quiet(_exc)
                 pass
 
     default_widgets = {
@@ -44158,7 +44493,8 @@ def feature_ascii_tube():
     """
     try:
         import shutil, tempfile, time
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
 
     # helper: ensure network libs
@@ -44230,7 +44566,8 @@ def _youtube_search(query: str, limit: int = 8) -> list[tuple[str, str]]:
         from bs4 import BeautifulSoup
         from urllib.parse import urljoin, quote_plus
         import re
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return out
 
     try:
@@ -44269,7 +44606,8 @@ def _youtube_search(query: str, limit: int = 8) -> list[tuple[str, str]]:
                     out.append((title, full))
                     if len(out) >= limit:
                         break
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return out
     return out
 
@@ -44341,13 +44679,16 @@ def _play_youtube_as_ascii(yt_url: str, cleanup: bool = True):
                 for f in files:
                     try:
                         os.remove(f)
-                    except Exception:
+                    except Exception as _exc:
+                        _syn_log_quiet(_exc)
                         pass
                 try:
                     os.rmdir(tmpdir)
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     pass
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
 
 
@@ -44369,7 +44710,8 @@ def _resolve_playlist_url(url: str, timeout: int = 8) -> str:
     """
     try:
         import requests
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return url
     try:
         r = requests.get(url, timeout=timeout, headers={'User-Agent': 'pythonOScmd/1.0'})
@@ -44381,7 +44723,8 @@ def _resolve_playlist_url(url: str, timeout: int = 8) -> str:
         found = re.findall(r'https?://[^\s\r\n]+', txt)
         if found:
             return found[0].strip()
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
     return url
 
@@ -44424,7 +44767,8 @@ def _scrape_shoutcast(limit: int = 30) -> list[tuple[str, str]]:
         try:
             import urllib.request as _ur
             html = _ur.urlopen('https://directory.shoutcast.com/', timeout=6).read().decode(errors='ignore')
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             return streams
         urls = _extract_stream_urls_from_html(html)
         for u in urls[:limit]:
@@ -44459,7 +44803,8 @@ def _scrape_shoutcast(limit: int = 30) -> list[tuple[str, str]]:
             if len(out) >= limit:
                 break
         return out
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return streams
 
 
@@ -44473,7 +44818,8 @@ def _scrape_radiomast(limit: int = 30) -> list[tuple[str, str]]:
         try:
             import urllib.request as _ur
             html = _ur.urlopen('https://www.radiomast.io/reference-streams', timeout=6).read().decode(errors='ignore')
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             return streams
         for u in _extract_stream_urls_from_html(html)[:limit]:
             streams.append((u, u))
@@ -44506,7 +44852,8 @@ def _scrape_radiomast(limit: int = 30) -> list[tuple[str, str]]:
             if len(out) >= limit:
                 break
         return out
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return streams
 
 
@@ -44529,7 +44876,8 @@ def _discover_test_streams(limit: int = 60) -> list[tuple[str, str]]:
                 out.append(s)
             if len(out) >= limit:
                 break
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
     return out
 
@@ -44721,7 +45069,8 @@ def feature_mp3_streamer_menu():
                 # force auto backend for selected curated streams and show what will be used
                 try:
                     player.set_backend('auto')
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     pass
                 backend_used = player._state.get('backend', 'auto')
                 print(f"Using backend: {backend_used}")
@@ -44786,7 +45135,8 @@ def feature_microphoney_menu():
                 rec = pyai.recommend_microphone(mics_out)
                 if rec and rec.get('index') is not None:
                     print(f"\n💡 pyAI recommends device {rec['index']}: {rec.get('name')} — {rec.get('reason')}")
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
 
         # notify plugins
@@ -44794,7 +45144,8 @@ def feature_microphoney_menu():
             pm = get_plugin_manager()
             if pm:
                 pm.emit_event('microphoney.listed', {'mics': mics_out, 'selected': micro_state['selected_device']})
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
 
         if return_list:
@@ -44820,7 +45171,8 @@ def feature_microphoney_menu():
             pm = get_plugin_manager()
             if pm:
                 pm.emit_event('microphoney.device_selected', {'index': idx, 'name': mics[idx]})
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
 
     def _capture_and_transcribe(duration=4):
@@ -44884,7 +45236,8 @@ def feature_microphoney_menu():
             if pyai and hasattr(pyai, 'microphoney_privacy_advice'):
                 advice = pyai.microphoney_privacy_advice(ip)
                 print(f'Privacy advice: {advice}')
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
 
         # explicit consent
@@ -44916,7 +45269,8 @@ def feature_microphoney_menu():
             pm = get_plugin_manager()
             if pm:
                 pm.emit_event('microphoney.stream_prepare', {'target': f'{ip}:{port}', 'proto': proto, 'duration': duration})
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
 
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM if proto == 'udp' else socket.AF_INET)
@@ -44938,7 +45292,8 @@ def feature_microphoney_menu():
             pm = get_plugin_manager()
             if pm:
                 pm.emit_event('microphoney.stream_complete', {'target': f'{ip}:{port}', 'proto': proto, 'duration': duration})
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
 
     def _start_udp_listener(port: int, out_wav: str = 'mic_stream_received.wav'):
@@ -44955,7 +45310,8 @@ def feature_microphoney_menu():
                 try:
                     data, addr = sock.recvfrom(8192)
                     frames.append(data)
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     break
         t = threading.Thread(target=_recv_loop, daemon=True)
         t.start()
@@ -44963,7 +45319,8 @@ def feature_microphoney_menu():
         # stop
         try:
             sock.close()
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
         # write wav
         try:
@@ -44984,7 +45341,8 @@ def feature_microphoney_menu():
             if pyai and hasattr(pyai, 'microphoney_privacy_advice'):
                 advice = pyai.microphoney_privacy_advice(url)
                 print(f'Privacy advice: {advice}')
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
 
         # explicit consent for remote POST
@@ -45057,7 +45415,8 @@ def feature_microphoney_menu():
                     sock.sendto(data, (target_ip, port))
                 else:
                     sock.sendall(data)
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
 
         def _stream_thread():
@@ -45070,14 +45429,16 @@ def feature_microphoney_menu():
                     sd.sleep(200)
                 try:
                     stream.stop(); stream.close()
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     pass
             except Exception as e:
                 print(f'Continuous stream error: {e}')
             finally:
                 try:
                     sock.close()
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     pass
                 micro_state['continuous']['running'] = False
                 micro_state['continuous']['stream'] = None
@@ -45089,7 +45450,8 @@ def feature_microphoney_menu():
             pm = get_plugin_manager()
             if pm:
                 pm.emit_event('microphoney.continuous_start', {'target': micro_state['continuous']['target'], 'proto': proto})
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
         t.start()
 
@@ -45103,7 +45465,8 @@ def feature_microphoney_menu():
             pm = get_plugin_manager()
             if pm:
                 pm.emit_event('microphoney.continuous_stop', {'target': micro_state['continuous']['target']})
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
         print('[i] Stopping continuous stream...')
 
@@ -45149,7 +45512,8 @@ def feature_microphoney_menu():
                 pyai = _load_pyai_plugin()
                 if pyai and hasattr(pyai, 'microphoney_privacy_advice'):
                     print('Privacy advice:', pyai.microphoney_privacy_advice(tgt))
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
             ans = input('Start continuous streaming to this target? [y/N]: ').strip().lower()
             if ans == 'y':
@@ -45215,7 +45579,8 @@ try:
             import codecs as _asciip_codecs
             if hasattr(_asciip_sys.stdout, 'detach'):
                 _asciip_sys.stdout = _asciip_codecs.getwriter("utf-8")(_asciip_sys.stdout.detach())
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
 
     try:
@@ -45244,9 +45609,11 @@ try:
                     wave_obj = sa.WaveObject.from_wave_file(str(path))
                     wave_obj.play()
                     return
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     pass
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
 
             if _asciip_shutil.which('ffplay'):
@@ -45260,7 +45627,8 @@ try:
                 try:
                     _asciip_sys.stdout.write('\a')
                     _asciip_sys.stdout.flush()
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     pass
 
         if filename:
@@ -45285,7 +45653,8 @@ try:
             return None
         try:
             return _asciip_subprocess.Popen(cmd, stdout=_asciip_subprocess.DEVNULL, stderr=_asciip_subprocess.DEVNULL)
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             return None
 
     ASCII_STYLES = {
@@ -45338,9 +45707,12 @@ try:
             _asciip_sys.stdout.write("\033[?25h\033[0m")
             if _asciip_os.name != 'nt' and _asciip_sys.stdin.isatty():
                 try: _asciip_os.system("stty sane")
-                except: pass
+                except BaseException as _exc:
+                    _syn_log_quiet(_exc)
+                    pass
             _asciip_sys.stdout.flush()
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
 
     def _asciip_exit_handler(sig, frame):
@@ -45349,14 +45721,16 @@ try:
             _asciip_reset_terminal()
             # Restore default signal handler immediately to avoid recursion
             _asciip_signal.signal(_asciip_signal.SIGINT, _asciip_signal.SIG_DFL)
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
         # Exit cleanly without raising exceptions that would interfere with thread shutdown
         _asciip_os._exit(0)
 
     try:
         _asciip_signal.signal(_asciip_signal.SIGINT, _asciip_exit_handler)
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
 
     def _asciip_get_ansi_color(r, g, b):
@@ -45365,13 +45739,16 @@ try:
     def _asciip_load_state():
         if STATE_FILE.exists():
             try: return _asciip_json.loads(STATE_FILE.read_text())
-            except: pass
+            except BaseException as _exc:
+                _syn_log_quiet(_exc)
+                pass
         return {"bookmarks": {}, "recent": []}
 
     def _asciip_save_state(state):
         try:
             STATE_FILE.write_text(_asciip_json.dumps(state, indent=2))
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
 
     def _asciip_advanced_browser():
@@ -45443,7 +45820,8 @@ try:
         try:
             import imageio_ffmpeg
             return imageio_ffmpeg.get_ffmpeg_exe()
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             return None
 
     def _asciip_play_video_ffmpeg(video_path):
@@ -45456,7 +45834,8 @@ try:
                 print("    Playing audio only via ffplay (Ctrl+C to stop)...")
                 try:
                     _asciip_subprocess.run(['ffplay', '-nodisp', '-autoexit', '-loglevel', 'quiet', video_path])
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     pass
             _asciip_time.sleep(1.5)
             return
@@ -45507,7 +45886,8 @@ try:
                         return
                     fd = _asciip_sys.stdin.fileno()
                     old = termios.tcgetattr(fd)
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     return  # no usable terminal for key input; playback still runs
                 try:
                     tty.setcbreak(fd)
@@ -45518,7 +45898,9 @@ try:
                             elif ch == ' ': pb.paused = not pb.paused
                 finally:
                     try: termios.tcsetattr(fd, termios.TCSADRAIN, old)
-                    except Exception: pass
+                    except Exception as _exc:
+                        _syn_log_quiet(_exc)
+                        pass
 
         _asciip_threading.Thread(target=_input_thread, daemon=True).start()
         _asciip_sys.stdout.write("\033[?25l")
@@ -45549,13 +45931,19 @@ try:
                     _asciip_time.sleep(delay - dt)
         finally:
             try: proc.terminate()
-            except Exception: pass
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
+                pass
             try:
                 if audio_proc: audio_proc.terminate()
-            except Exception: pass
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
+                pass
             try:
                 _asciip_sys.stdout.write("\033[?25h\033[0m"); _asciip_sys.stdout.flush()
-            except Exception: pass
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
+                pass
             _asciip_reset_terminal()
 
     def _asciip_play_video(video_path):
@@ -45653,17 +46041,20 @@ try:
             cap.release()
             try:
                 if player: player.close_player()
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
             try:
                 if audio_proc:
                     audio_proc.terminate()
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
             try:
                 _asciip_sys.stdout.write("\033[?25h")
                 _asciip_sys.stdout.flush()
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
             _asciip_reset_terminal()
 
@@ -45680,7 +46071,8 @@ except Exception as _asciip_import_error:
     def _asciip_reset_terminal():
         try:
             _asciip_sys.stdout.write("\033[?25h\033[0m"); _asciip_sys.stdout.flush()
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
 
     def _asciip_play_sound(filename=None):
@@ -45720,13 +46112,17 @@ def asciiplayer_run():
                     idx = input("Index: ")
                     if idx.isdigit() and int(idx) < len(vids):
                         try: _asciip_play_sound()
-                        except: pass
+                        except BaseException as _exc:
+                            _syn_log_quiet(_exc)
+                            pass
                         _asciip_play_video(vids[int(idx)])
                 elif ch == '3':
                     sel = _asciip_advanced_browser()
                     if sel:
                         try: _asciip_play_sound()
-                        except: pass
+                        except BaseException as _exc:
+                            _syn_log_quiet(_exc)
+                            pass
                         _asciip_play_video(sel)
                 elif ch == 'q':
                     break
@@ -45758,9 +46154,11 @@ def _enhanced_curses_init(stdscr):
         if hasattr(curses, 'curs_set'):
             try:
                 curses.curs_set(0)
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
 
 def _enhanced_wrap_lines(text, width):
@@ -45824,7 +46222,8 @@ def _enhanced_left_lines():
         boot_str, uptime_str = _format_boot_info(psutil.boot_time())
         lines.append(f"Boot: {boot_str}")
         lines.append(f"Uptime: {uptime_str}")
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
     if weather_cache:
         temp = weather_cache.get("temp", "N/A")
@@ -45923,7 +46322,8 @@ def _enhanced_prompt(stdscr, prompt):
 def _enhanced_run_fullscreen(stdscr, func, *args, **kwargs):
     try:
         curses.endwin()
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
     try:
         func(*args, **kwargs)
@@ -45931,7 +46331,8 @@ def _enhanced_run_fullscreen(stdscr, func, *args, **kwargs):
         try:
             _enhanced_curses_init(stdscr)
             stdscr.clear()
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
 
 def _enhanced_web_preview(stdscr, state):
@@ -46034,7 +46435,8 @@ def _enhanced_process_summary(state):
         try:
             info = p.info
             procs.append(info)
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             continue
     procs.sort(key=lambda x: x.get('memory_percent') or 0, reverse=True)
     lines.append("Top processes by memory:")
@@ -46110,7 +46512,8 @@ class _EnhancedSatelliteSession:
                 if lon < 0:
                     lon += 360
                 return obs["latitude"], lon
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
 
         try:
@@ -46122,7 +46525,8 @@ class _EnhancedSatelliteSession:
             lat = inc * math.sin(theta)
             lon = (now / 240) % 360
             return lat, lon
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             return 0.0, 0.0
 
     def compute_positions(self, now):
@@ -46577,14 +46981,16 @@ def feature_curses_file_browser():
                         return f"{size:.1f}{unit}"
                     size /= 1024.0
                 return f"{size:.1f}TB"
-            except:
+            except BaseException as _exc:
+                _syn_log_quiet(_exc)
                 return "N/A"
 
         def run(self, stdscr):
             """Main browser loop"""
             try:
                 curses.curs_set(0)
-            except:
+            except BaseException as _exc:
+                _syn_log_quiet(_exc)
                 pass
 
             curses.init_pair(1, curses.COLOR_CYAN, curses.COLOR_BLACK)
@@ -46798,7 +47204,8 @@ def feature_curses_file_browser():
                 try:
                     if hasattr(curses, 'endwin'):
                         curses.endwin()
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     pass
     except Exception as e:
         print(f"{get_current_color()}✗{RESET} Error: {e}")
@@ -46822,10 +47229,12 @@ class TextualFileManagerOptimizer:
                 for filename in filenames:
                     try:
                         total += os.path.getsize(os.path.join(dirpath, filename))
-                    except:
+                    except BaseException as _exc:
+                        _syn_log_quiet(_exc)
                         pass
             return total
-        except:
+        except BaseException as _exc:
+            _syn_log_quiet(_exc)
             return 0
 
     def find_duplicate_files(self, path, by_content=False):
@@ -46845,7 +47254,8 @@ class TextualFileManagerOptimizer:
                                 for chunk in iter(lambda: f.read(4096), b''):
                                     hash_obj.update(chunk)
                             key = hash_obj.hexdigest()
-                        except:
+                        except BaseException as _exc:
+                            _syn_log_quiet(_exc)
                             continue
                     else:
                         key = filename
@@ -46853,7 +47263,8 @@ class TextualFileManagerOptimizer:
                     if key not in duplicates:
                         duplicates[key] = []
                     duplicates[key].append(filepath)
-        except:
+        except BaseException as _exc:
+            _syn_log_quiet(_exc)
             pass
 
         return {k: v for k, v in duplicates.items() if len(v) > 1}
@@ -46874,14 +47285,16 @@ class TextualFileManagerOptimizer:
             try:
                 raw.decode('utf-8')
                 return 'UTF-8'
-            except:
+            except BaseException as _exc:
+                _syn_log_quiet(_exc)
                 pass
 
             # Try ASCII
             try:
                 raw.decode('ascii')
                 return 'ASCII'
-            except:
+            except BaseException as _exc:
+                _syn_log_quiet(_exc)
                 pass
 
             # Check for null bytes (binary)
@@ -46889,7 +47302,8 @@ class TextualFileManagerOptimizer:
                 return 'BINARY'
 
             return 'UNKNOWN'
-        except:
+        except BaseException as _exc:
+            _syn_log_quiet(_exc)
             return 'ERROR'
 
     def search_files(self, path, pattern, search_content=False):
@@ -46910,9 +47324,11 @@ class TextualFileManagerOptimizer:
                             with open(filepath, 'r', errors='ignore') as f:
                                 if regex.search(f.read(100000)):
                                     results.append(filepath)
-                        except:
+                        except BaseException as _exc:
+                            _syn_log_quiet(_exc)
                             pass
-        except:
+        except BaseException as _exc:
+            _syn_log_quiet(_exc)
             pass
 
         return results
@@ -46953,9 +47369,11 @@ class TextualFileManagerOptimizer:
                     try:
                         os.rename(filepath, newpath)
                         renamed.append((filepath, newpath))
-                    except:
+                    except BaseException as _exc:
+                        _syn_log_quiet(_exc)
                         pass
-        except:
+        except BaseException as _exc:
+            _syn_log_quiet(_exc)
             pass
 
         return renamed
@@ -46972,9 +47390,11 @@ class TextualFileManagerOptimizer:
                         file_type = self.estimate_file_type(filepath)
                         size = os.path.getsize(filepath)
                         usage[file_type] = usage.get(file_type, 0) + size
-                    except:
+                    except BaseException as _exc:
+                        _syn_log_quiet(_exc)
                         pass
-        except:
+        except BaseException as _exc:
+            _syn_log_quiet(_exc)
             pass
 
         return dict(sorted(usage.items(), key=lambda x: x[1], reverse=True))
@@ -47036,7 +47456,8 @@ FEATURES:
                 try:
                     file_size = os.path.getsize(files[0])
                     wasted_space += file_size * (len(files) - 1)
-                except:
+                except BaseException as _exc:
+                    _syn_log_quiet(_exc)
                     pass
 
             print(f"\n{COLORS['4'][0]}Found {len(duplicates)} duplicate groups ({total_dupes} duplicate files){RESET}")
@@ -47599,7 +48020,8 @@ def feature_textual_file_manager():
                         return 'UTF-8-BOM'
                     else:
                         return 'UTF-8'
-            except:
+            except BaseException as _exc:
+                _syn_log_quiet(_exc)
                 return 'BINARY'
 
         @staticmethod
@@ -47617,7 +48039,8 @@ def feature_textual_file_manager():
                                 with open(filepath, 'r', errors='ignore') as f:
                                     if re.search(pattern, f.read(), re.IGNORECASE):
                                         results.append(filepath)
-                            except:
+                            except BaseException as _exc:
+                                _syn_log_quiet(_exc)
                                 pass
             except (PermissionError, OSError):
                 pass
@@ -47699,7 +48122,8 @@ def feature_textual_file_manager():
                         stats[ext] = (count + 1, total + size)
                     except (OSError, FileNotFoundError):
                         pass
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
             sorted_stats = sorted(stats.items(), key=lambda x: x[1][1], reverse=True)
             return sorted_stats[:top_n]
@@ -47716,7 +48140,8 @@ def feature_textual_file_manager():
                             files.append((filepath, size))
                     except (OSError, FileNotFoundError):
                         pass
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
             files.sort(key=lambda x: x[1], reverse=True)
             return files[:limit]
@@ -47734,7 +48159,8 @@ def feature_textual_file_manager():
                                 break
                     except (OSError, FileNotFoundError):
                         pass
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
             return empties
 
@@ -47757,7 +48183,8 @@ def feature_textual_file_manager():
                             buckets[">365d"] += 1
                     except (OSError, FileNotFoundError):
                         pass
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
             return buckets
 
@@ -47790,7 +48217,8 @@ def feature_textual_file_manager():
                                 break
                     except (OSError, FileNotFoundError):
                         pass
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
             return risky
 
@@ -47809,7 +48237,8 @@ def feature_textual_file_manager():
                             total += os.path.getsize(filepath)
                     except (OSError, FileNotFoundError):
                         pass
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
             return count, total
 
@@ -47829,7 +48258,8 @@ def feature_textual_file_manager():
                             break
                     except (OSError, FileNotFoundError):
                         pass
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
             return results
 
@@ -47991,7 +48421,8 @@ def feature_textual_file_manager():
                     try:
                         info_label = self.query_one("#info", Label)
                         info_label.update(fallback)
-                    except Exception:
+                    except Exception as _exc:
+                        _syn_log_quiet(_exc)
                         pass
 
         def _update_preview(self, content) -> None:
@@ -48003,9 +48434,11 @@ def feature_textual_file_manager():
                 try:
                     container = self.query_one("#preview-container")
                     container.scroll_home(animate=False)
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     pass
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
 
         def _read_file_content(self, path: Path, max_lines: int = 1000) -> str:
@@ -48025,7 +48458,8 @@ def feature_textual_file_manager():
                         if len(lines) > max_lines:
                             result += f"\n\n... ({len(lines) - max_lines} more lines)"
                         return result
-                    except Exception:
+                    except Exception as _exc:
+                        _syn_log_quiet(_exc)
                         return f"Error reading {path.name}"
 
                 # PDF files (extract text if pypdf available)
@@ -48044,6 +48478,7 @@ def feature_textual_file_manager():
                     except ImportError:
                         return f"PDF: {path.name}\nSize: {self._format_bytes(path.stat().st_size)}\nInstall pypdf for text extraction: pip install pypdf"
                     except Exception as e:
+                        _syn_log_quiet(e)
                         return f"PDF read error: {e}"
 
                 # Archive files
@@ -48069,6 +48504,7 @@ def feature_textual_file_manager():
                                     listing += f"\n\n... ({len(members) - 100} more files)"
                                 return listing
                     except Exception as e:
+                        _syn_log_quiet(e)
                         return f"Archive read error: {e}"
 
                 # Binary files - show hex dump
@@ -48087,6 +48523,7 @@ def feature_textual_file_manager():
                     return result
 
             except Exception as e:
+                _syn_log_quiet(e)
                 return f"Error reading file: {e}"
 
         def _prompt_input(self, prompt: str, action_key: str, target=None) -> None:
@@ -48098,7 +48535,8 @@ def feature_textual_file_manager():
                 cmd.placeholder = prompt
                 cmd.value = ""
                 cmd.focus()
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
             self._update_info(f"⌨️ {prompt}")
 
@@ -48115,7 +48553,8 @@ def feature_textual_file_manager():
             try:
                 tree = self.query_one("#tree", DirectoryTree)
                 tree.reload()
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
             # Always show feedback in info panel
             self._update_info(f"🔄 Refreshed | Path: {self.current_path}")
@@ -48167,14 +48606,16 @@ def feature_textual_file_manager():
                 self.handle_tool_selection(int(key))
                 try:
                     event.stop()
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     pass
                 return
             if "a" <= key <= "v":
                 self.handle_tool_selection(10 + (ord(key) - ord("a")))
                 try:
                     event.stop()
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     pass
 
         def handle_tool_selection(self, choice: int) -> None:
@@ -48269,7 +48710,8 @@ def feature_textual_file_manager():
             try:
                 tools_text = "1-9: Core | A-G: 10-16 | H-V: 17-31 | O open | C copy | X cut | V paste"
                 self._update_info(f"📋 {tools_text}")
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
 
         def action_tool_1(self) -> None:
@@ -48317,7 +48759,8 @@ def feature_textual_file_manager():
                 if len(entries) > 30:
                     lines.append(f"... and {len(entries) - 30} more")
                 return "\n".join(lines)
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 return "📁 Directory listing unavailable"
 
         def _get_selected_path(self):
@@ -48326,7 +48769,8 @@ def feature_textual_file_manager():
                 tree = self.query_one("#tree", DirectoryTree)
                 if tree.cursor_node and tree.cursor_node.data:
                     return Path(tree.cursor_node.data.path)
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
             return None
 
@@ -48344,7 +48788,8 @@ def feature_textual_file_manager():
                 cmd = self.query_one("#command-input", Input)
                 cmd.placeholder = "Type command values here and press Enter"
                 cmd.value = ""
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
 
             if not action:
@@ -49799,6 +50244,7 @@ def run_unified_dashboard(return_to_classic=True):
                     expand=False
                 )
             except Exception as e:
+                _syn_log_quiet(e)
                 return Panel(f"Error: {e}", title="System Stats", border_style="red")
 
         def on_mount(self) -> None:
@@ -50480,7 +50926,8 @@ Process Count: {len(psutil.pids())}
             try:
                 tabs = self.query_one(TabbedContent)
                 return tabs.active if tabs.active else "commands-tab"
-            except:
+            except BaseException as _exc:
+                _syn_log_quiet(_exc)
                 return "commands-tab"
 
         def _handle_zone_command(self, zone: str, key: str) -> bool:
@@ -50608,7 +51055,8 @@ Process Count: {len(psutil.pids())}
                             tabs.active = target_tab
                             event.prevent_default()
                             return
-                        except:
+                        except BaseException as _exc:
+                            _syn_log_quiet(_exc)
                             pass
 
             # ZONE-SPECIFIC command handling
@@ -50625,7 +51073,8 @@ Process Count: {len(psutil.pids())}
                         self._execute_command(cmd_to_execute)
                         event.prevent_default()
                         return
-                    except:
+                    except BaseException as _exc:
+                        _syn_log_quiet(_exc)
                         pass
 
             # Any zone: Escape or backspace to deselect
@@ -50644,7 +51093,8 @@ Process Count: {len(psutil.pids())}
                 if self.command_timer:
                     try:
                         self.remove_timer(self.command_timer)
-                    except:
+                    except BaseException as _exc:
+                        _syn_log_quiet(_exc)
                         pass
                     self.command_timer = None
 
@@ -50680,7 +51130,8 @@ Process Count: {len(psutil.pids())}
             if self.command_timer:
                 try:
                     self.remove_timer(self.command_timer)
-                except:
+                except BaseException as _exc:
+                    _syn_log_quiet(_exc)
                     pass
             self.command_timer = None
 
@@ -51176,7 +51627,8 @@ def feature_enhanced_display_suite():
                 try:
                     title, body = self._last_selected_handler()
                     self.query_one("#detail-body", Static).update(body)
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     pass
 
         def _update_status(self) -> None:
@@ -51200,7 +51652,8 @@ def feature_enhanced_display_suite():
             self.status_text = status
             try:
                 self.query_one("#status-bar", Label).update(self.status_text)
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
 
         @staticmethod
@@ -51321,7 +51774,8 @@ def feature_enhanced_display_suite():
             panel = self.query_one("#tool-panel", Container)
             try:
                 panel.remove_children()
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
             if widget is not None:
                 panel.mount(widget)
@@ -51350,6 +51804,7 @@ def feature_enhanced_display_suite():
                 )
                 return "System Pulse", body
             except Exception as e:
+                _syn_log_quiet(e)
                 return "System Pulse", f"Error: {e}"
 
         def _app_process_lens(self):
@@ -51397,6 +51852,7 @@ def feature_enhanced_display_suite():
                     lines.append(f"  {(p['name'] or '?')[:25]:<25} {p.get('memory_percent', 0):.1f}%")
                 return "Memory Map", "\n".join(lines)
             except Exception as e:
+                _syn_log_quiet(e)
                 return "Memory Map", f"Error: {e}"
 
         def _app_disk_hotspots(self):
@@ -51410,7 +51866,8 @@ def feature_enhanced_display_suite():
                         try:
                             ext = os.path.splitext(filename)[1] or "no_ext"
                             usage[ext] = usage.get(ext, 0) + os.path.getsize(filepath)
-                        except Exception:
+                        except Exception as _exc:
+                            _syn_log_quiet(_exc)
                             pass
                         count += 1
                         if count > 5000:
@@ -51451,7 +51908,8 @@ def feature_enhanced_display_suite():
                     with open(target, "r", errors="ignore") as f:
                         tail = f.readlines()[-20:]
                     return "Log Insight", "".join(tail)
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     pass
             # Windows: Try pythonOS own log
             try:
@@ -51462,7 +51920,8 @@ def feature_enhanced_display_suite():
                     with open(latest, "r", errors="ignore") as f:
                         tail = f.readlines()[-20:]
                     return "Log Insight", f"[{latest}]\n" + "".join(tail)
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
             # Windows: Try Event Log via PowerShell
             if sys.platform == 'win32':
@@ -51473,7 +51932,8 @@ def feature_enhanced_display_suite():
                     )
                     if result.stdout.strip():
                         return "Log Insight", result.stdout.strip()[:2000]
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     pass
             return "Log Insight", "No system logs found on this platform"
 
@@ -51547,6 +52007,7 @@ def feature_enhanced_display_suite():
                     lines.append(f"  Download Ratio: {net.bytes_recv/total*100:.1f}%")
                 return "Traffic Pulse", "\n".join(lines)
             except Exception as e:
+                _syn_log_quiet(e)
                 return "Traffic Pulse", f"Error: {e}"
 
         def _app_security_pulse(self):
@@ -51573,6 +52034,7 @@ def feature_enhanced_display_suite():
                 lines.append(f"  Running Processes:  {len(psutil.pids())}")
                 return "Security Pulse", "\n".join(lines)
             except Exception as e:
+                _syn_log_quiet(e)
                 return "Security Pulse", f"Error: {e}"
 
         def _app_permission_risks(self):
@@ -51586,7 +52048,8 @@ def feature_enhanced_display_suite():
                                 risky.append(filepath)
                                 if len(risky) >= 10:
                                     break
-                        except Exception:
+                        except Exception as _exc:
+                            _syn_log_quiet(_exc)
                             pass
                     if len(risky) >= 10:
                         break
@@ -51680,6 +52143,7 @@ Press Enter to launch"""
                     lines.append(f"  (gathering data...)")
                 return "Resource Forecast", "\n".join(lines)
             except Exception as e:
+                _syn_log_quiet(e)
                 return "Resource Forecast", f"Error: {e}"
 
         def _app_calculator_widget(self):
@@ -51954,6 +52418,7 @@ Press Enter to launch"""
                 ]
                 return "Health Score", "\n".join(lines)
             except Exception as e:
+                _syn_log_quiet(e)
                 return "Health Score", f"Error computing health: {e}"
 
         def _app_health_status(self):
@@ -52001,6 +52466,7 @@ Press Enter to launch"""
                 lines.append(f"  CPU Freq: {psutil.cpu_freq().current:.0f} MHz" if psutil.cpu_freq() else "  CPU Freq: N/A")
                 return "Health Status", "\n".join(lines)
             except Exception as e:
+                _syn_log_quiet(e)
                 return "Health Status", f"Diagnostics error: {e}"
 
         def _app_performance_stats(self):
@@ -52028,6 +52494,7 @@ Press Enter to launch"""
                 lines.append(f"  Syscalls:         {ctx.syscalls:,}")
                 return "Performance Stats", "\n".join(lines)
             except Exception as e:
+                _syn_log_quiet(e)
                 return "Performance Stats", f"Stats error: {e}"
 
         def _app_environment_probe(self):
@@ -52057,6 +52524,7 @@ Press Enter to launch"""
                 ]
                 return "Environment Probe", "\n".join(lines)
             except Exception as e:
+                _syn_log_quiet(e)
                 return "Environment Probe", f"Probe error: {e}"
 
         def _app_disk_io(self):
@@ -52084,6 +52552,7 @@ Press Enter to launch"""
                     lines.append("  I/O counters not available")
                 return "Disk I/O", "\n".join(lines)
             except Exception as e:
+                _syn_log_quiet(e)
                 return "Disk I/O", f"Disk error: {e}"
 
         def _app_downloads(self):
@@ -52097,7 +52566,8 @@ Press Enter to launch"""
                     try:
                         stat = os.stat(fp)
                         files.append((f, stat.st_size, stat.st_mtime))
-                    except Exception:
+                    except Exception as _exc:
+                        _syn_log_quiet(_exc)
                         pass
                 files.sort(key=lambda x: x[2], reverse=True)
                 total_size = sum(f[1] for f in files)
@@ -52118,6 +52588,7 @@ Press Enter to launch"""
                     lines.append(f"  ... and {len(files)-15} more files")
                 return "Download Center", "\n".join(lines)
             except Exception as e:
+                _syn_log_quiet(e)
                 return "Download Center", f"Error: {e}"
 
         def _app_log_viewer(self):
@@ -52143,6 +52614,7 @@ Press Enter to launch"""
                 else:
                     return "Log Viewer", "Logger not initialized.\nLogs will appear here once the system starts logging."
             except Exception as e:
+                _syn_log_quiet(e)
                 return "Log Viewer", f"Log viewer error: {e}"
 
         def _app_text_editor(self):
@@ -52169,6 +52641,7 @@ Press Enter to launch"""
                 lines.append("Tip: Use the main menu File Manager for full editing")
                 return "Text Editor", "\n".join(lines)
             except Exception as e:
+                _syn_log_quiet(e)
                 return "Text Editor", f"Error: {e}"
 
         def _app_latency(self):
@@ -52201,10 +52674,12 @@ Press Enter to launch"""
                     lines.append(f"Active Connections: {len(conns)}")
                     for status, count in sorted(by_status.items(), key=lambda x: x[1], reverse=True)[:5]:
                         lines.append(f"  {status:<16} {count}")
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     pass
                 return "Latency Monitor", "\n".join(lines)
             except Exception as e:
+                _syn_log_quiet(e)
                 return "Latency Monitor", f"Error: {e}"
 
         def _app_wifi(self):
@@ -52239,6 +52714,7 @@ Press Enter to launch"""
                         lines.append("  WiFi details: netsh not available")
                 return "WiFi Tools", "\n".join(lines)
             except Exception as e:
+                _syn_log_quiet(e)
                 return "WiFi Tools", f"Error: {e}"
 
         def _app_ram_drive(self):
@@ -52264,6 +52740,7 @@ Press Enter to launch"""
                 ]
                 return "RAM Drive", "\n".join(lines)
             except Exception as e:
+                _syn_log_quiet(e)
                 return "RAM Drive", f"Error: {e}"
 
         def _app_security(self):
@@ -52295,6 +52772,7 @@ Press Enter to launch"""
                     lines.append("  Privilege check: N/A")
                 return "Security Audit", "\n".join(lines)
             except Exception as e:
+                _syn_log_quiet(e)
                 return "Security Audit", f"Error: {e}"
 
         def _app_bluetooth(self):
@@ -52320,6 +52798,7 @@ Press Enter to launch"""
                     lines.append("  Try: hcitool scan (Linux)")
                 return "Bluetooth Manager", "\n".join(lines)
             except Exception as e:
+                _syn_log_quiet(e)
                 return "Bluetooth Manager", f"Error: {e}"
 
         def _app_colors(self):
@@ -52371,6 +52850,7 @@ Press Enter to launch"""
                         lines.append(f"  [--] {lib:<15} not installed")
                 return "AI Probe", "\n".join(lines)
             except Exception as e:
+                _syn_log_quiet(e)
                 return "AI Probe", f"Error: {e}"
 
         def _app_ai_command(self):
@@ -52410,6 +52890,7 @@ Press Enter to launch"""
                     lines.append(f"  {p['name']:<25} {p.get('memory_percent', 0):.1f}%")
                 return "AI Command Center", "\n".join(lines)
             except Exception as e:
+                _syn_log_quiet(e)
                 return "AI Command Center", f"Error: {e}"
 
         def _app_weather_live(self):
@@ -52441,6 +52922,7 @@ Press Enter to launch"""
                     lines.append(f"  API error: {e}")
                 return "Weather Live", "\n".join(lines)
             except Exception as e:
+                _syn_log_quiet(e)
                 return "Weather Live", f"Error: {e}"
 
         def _app_python(self):
@@ -52474,6 +52956,7 @@ Press Enter to launch"""
                     lines.append(f"  ... and {len(sys.path)-5} more")
                 return "Python Power", "\n".join(lines)
             except Exception as e:
+                _syn_log_quiet(e)
                 return "Python Power", f"Error: {e}"
 
         def _app_tui_tools(self):
@@ -52503,6 +52986,7 @@ Press Enter to launch"""
                     lines.append(f"  {'[OK]' if found else '[--]'} {tool}")
                 return "TUI Tools", "\n".join(lines)
             except Exception as e:
+                _syn_log_quiet(e)
                 return "TUI Tools", f"Error: {e}"
 
         def _app_api_metrics(self):
@@ -52529,6 +53013,7 @@ Press Enter to launch"""
                     lines.append(f"  {iface[:20]:<20} rx:{counters.bytes_recv//(1024**2)}MB tx:{counters.bytes_sent//(1024**2)}MB")
                 return "API Metrics", "\n".join(lines)
             except Exception as e:
+                _syn_log_quiet(e)
                 return "API Metrics", f"Error: {e}"
 
     EnhancedDisplaySuite().run()
@@ -52613,6 +53098,7 @@ Boot Time: {datetime.fromtimestamp(psutil.boot_time()).strftime('%Y-%m-%d %H:%M:
                     """
                     return stats
                 except Exception as e:
+                    _syn_log_quiet(e)
                     return f"[red]Error rendering stats: {e}[/red]"
 
         class CommandButton(Static):
@@ -53023,7 +53509,8 @@ def run_pytextos(return_to_classic=False):
                 self.monitor_pane = self.query_one("#monitor-pane", Static)
                 try:
                     self.query_one("#float-panel", Container).add_class("hidden")
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     pass
                 self._pyai_anim = 0
                 for pill_id in ["pill-pyai", "pill-cpu", "pill-mem", "pill-net", "pill-wx"]:
@@ -53078,7 +53565,8 @@ def run_pytextos(return_to_classic=False):
                 def _to_float(val):
                     try:
                         return float(val)
-                    except Exception:
+                    except Exception as _exc:
+                        _syn_log_quiet(_exc)
                         return None
 
                 try:
@@ -53132,7 +53620,8 @@ def run_pytextos(return_to_classic=False):
                         temp = weather_cache.get("temp", "N/A")
                         icon = weather_cache.get("icon", "")
                         wx_text = f"WX {icon} {temp}"
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     pass
                 self._pill("pill-wx", wx_text)
 
@@ -53160,7 +53649,8 @@ def run_pytextos(return_to_classic=False):
                         "Toggle from Command Center [Y] to branch into RAM."
                     )
                     self.query_one("#float-panel-body", Static).update(body)
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     pass
 
             def action_toggle_float(self):
@@ -53168,7 +53658,8 @@ def run_pytextos(return_to_classic=False):
                     self._refresh_float_panel()
                     panel = self.query_one("#float-panel", Container)
                     panel.toggle_class("hidden")
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     pass
 
             def _apply_style_mode(self):
@@ -53207,7 +53698,8 @@ def run_pytextos(return_to_classic=False):
                         lines.append(f"Weather: {icon} {temp} | Hum: {humidity} | Wind: {wind}")
 
                     return "\n".join(lines)
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     return ["Error gathering system stats"]
 
             def _section_summary(self, key):
@@ -53308,7 +53800,8 @@ def run_pytextos(return_to_classic=False):
                 tab_id = f"tab-{key}"
                 try:
                     self.tabs.active = tab_id
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     pass
 
             def _update_detail(self, key):
@@ -53377,7 +53870,8 @@ def run_pytextos(return_to_classic=False):
                 # Fallback to default App handling (handles our BINDINGS)
                 try:
                     return super().on_key(event)
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     pass
 
             def _update_monitor_indicator(self):
@@ -53463,7 +53957,8 @@ def run_pytextos(return_to_classic=False):
                     for p in psutil.process_iter(['pid', 'name', 'cpu_percent', 'memory_percent']):
                         try:
                             procs.append(p.info)
-                        except:
+                        except BaseException as _exc:
+                            _syn_log_quiet(_exc)
                             pass
                     procs.sort(key=lambda x: x.get('cpu_percent', 0) or 0, reverse=True)
                     lines.append(f"└─ Top 5 Processes (by CPU) ─{'─' * 50}")
@@ -53504,7 +53999,8 @@ def run_pytextos(return_to_classic=False):
                     mem = psutil.virtual_memory()
                     lines.append(f"  Quick Stats: CPU {cpu_pct:.1f}% | MEM {mem.percent:.1f}% | DISK {psutil.disk_usage('/').percent:.1f}%")
                     lines.append("═" * 80)
-                except:
+                except BaseException as _exc:
+                    _syn_log_quiet(_exc)
                     pass
 
                 return "\n".join(lines)
@@ -53559,7 +54055,8 @@ def run_pytextos(return_to_classic=False):
                         f"  Quick Stats: CPU {cpu_pct:.1f}% | MEM {mem.percent:.1f}% | DISK {psutil.disk_usage('/').percent:.1f}%"
                     )
                     lines.append("═" * 80)
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     pass
                 return "\n".join(lines)
 
@@ -53586,7 +54083,8 @@ def run_pytextos(return_to_classic=False):
                         f"  Quick Stats: CPU {cpu_pct:.1f}% | MEM {mem.percent:.1f}% | DISK {psutil.disk_usage('/').percent:.1f}%"
                     )
                     lines.append("═" * 80)
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     pass
                 return "\n".join(lines)
 
@@ -53626,7 +54124,8 @@ def run_pytextos(return_to_classic=False):
                         f"  Quick Stats: CPU {cpu_pct:.1f}% | MEM {mem.percent:.1f}% | DISK {psutil.disk_usage('/').percent:.1f}%"
                     )
                     lines.append("═" * 80)
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     pass
                 return "\n".join(lines)
 
@@ -54348,7 +54847,8 @@ def _update_from_web():
         def _vt(v):
             try:
                 return tuple(int(x) for x in _re.findall(r"\d+", v or ""))
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 return ()
         if new_ver and cur_ver and _vt(new_ver) < _vt(cur_ver):
             print(f"{COLORS['4'][0]}\u26a0\ufe0f  The web copy is {new_ver}, older than your {cur_ver}.{RESET}")
@@ -54363,7 +54863,8 @@ def _update_from_web():
         print(f"\n{COLORS['6'][0]}Creating backup...{RESET}")
         try:
             _create_backup_before_update()
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
         try:
             with open(script_path, "rb") as fh:
@@ -54507,7 +55008,8 @@ def run_minimal_classic_command_center():
     # warn about missing optional imports even in minimal mode
     try:
         _handle_import_errors()
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
 
     while True:
@@ -54557,7 +55059,8 @@ def run_classic_command_center():
     # warn about any missing optional imports before we start
     try:
         _handle_import_errors()
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
 
     _bootstrap_classic_stack()
@@ -54776,7 +55279,8 @@ def run_classic_command_center():
         c = get_current_color()
         try:
             print(_synergy_strip())
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
         print(f"\n{BOLD}{c}{BOX_CHARS['TL']}{BOX_CHARS['H']*24} 🌍 COMMAND CENTER {BOX_CHARS['H']*24}{BOX_CHARS['TR']}{RESET}")
         # Use dynamic menu builder to sync with PyTextOS
@@ -54928,7 +55432,8 @@ def autonomous_optimizer_daemon():
                     if high_temp and not truncated_thermal:
                         truncated_thermal = True
                         sys.__stdout__.write(f"\n{COLORS['4'][0]}[🤖 AI] THERMAL ALERT: Truncating sensor data.{RESET}\n")
-            except:
+            except BaseException as _exc:
+                _syn_log_quiet(_exc)
                 pass
 
             # 3. HEURISTIC: Battery Critical -> Disable Blinking (Power Save)
@@ -54946,7 +55451,8 @@ def autonomous_optimizer_daemon():
             if weather_cache["temp"] == "N/A" and _internet_available():
                 weather_snapshot()
 
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
 
         time.sleep(10) # Run audit every 10 seconds
@@ -55038,7 +55544,8 @@ def animate_earth_and_moon_exit(stop_event):
             frame_count += 1
             time.sleep(0.08)  # ~12 FPS
 
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
 
 # --- USER-CONTROLLED BACKGROUND OPTIMIZER ---
@@ -55096,7 +55603,9 @@ def start_autonomous_monitor():
                             if any(e.current > 75 for e in entries) and not truncated_thermal:
                                 truncated_thermal = True
                                 sys.__stdout__.write(f"\n{COLORS['4'][0]}[!] Thermal Spike: Truncating display.{RESET}\n")
-                except: pass
+                except BaseException as _exc:
+                    _syn_log_quiet(_exc)
+                    pass
                 time.sleep(15)
 
         threading.Thread(target=optimizer_logic, daemon=True).start()
@@ -55130,7 +55639,9 @@ def apply_heuristic_intelligence():
         zombies = [p for p in psutil.process_iter() if p.status() == psutil.STATUS_ZOMBIE]
         if len(zombies) > 5:
             sys.__stdout__.write(f"\n{COLORS['5'][0]}[🧠 AI] Detected {len(zombies)} zombies. Recommendation: Restart Kernel.{RESET}\n")
-    except: pass
+    except BaseException as _exc:
+        _syn_log_quiet(_exc)
+        pass
 
 def _bootstrap_classic_stack():
     """Run interactive/bootstrap routines once before entering classic UI."""
@@ -55154,7 +55665,8 @@ def _bootstrap_classic_stack():
     _background_refresh("heuristics", apply_heuristic_intelligence)
     try:
         start_autonomous_monitor()
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
 
 # --- EXTERNAL MODULE LINKER & ENHANCED MEDIA HOOK ---
@@ -55282,7 +55794,8 @@ def play_audio_file(file_path):
                 elif player == 'mplayer':
                     os.system(f"mplayer '{file_path}'")
                 break
-        except:
+        except BaseException as _exc:
+            _syn_log_quiet(_exc)
             continue
 
     if not player_found:
@@ -55395,7 +55908,9 @@ def smart_path_finder(filename):
         try:
             for path in glob.iglob(os.path.join(directory, "**", filename), recursive=True):
                 return path
-        except: continue
+        except BaseException as _exc:
+            _syn_log_quiet(_exc)
+            continue
     return None
 
 def shell_bridge():
@@ -55574,7 +56089,8 @@ def _syn_num(value):
         import re as _re
         m = _re.search(r"-?\d+(?:\.\d+)?", str(value))
         return float(m.group()) if m else None
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return None
 
 
@@ -55590,7 +56106,8 @@ _SYN_QUIET = ("Synergy_Center", "Day_Brief", "Feature_Usage", "Synergy_Events", 
 def _syn_ago(ts):
     try:
         d = max(0, int(time.time() - float(ts)))
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return NA
     if d < 60:
         return f"{d}s ago"
@@ -55637,7 +56154,8 @@ class SynergyHub:
         self._last_save = 0.0
         try:
             self._load_state()
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
 
     # ---------------------------------------------------------------- state --
@@ -55662,12 +56180,14 @@ class SynergyHub:
                 json.dump({"features": self.features, "last_online": self.last_online,
                            "saved": now}, f)
             os.replace(tmp, _SYN_STATE_FILE)
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
         try:  # Command History only saves when a new command appears; keep the counts too.
             if COMMAND_HISTORY:
                 COMMAND_HISTORY.save_history()
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
 
     # ------------------------------------------------------------ event bus --
@@ -55679,12 +56199,14 @@ class SynergyHub:
         for fn in list(self._subs.get(topic, [])):
             try:
                 fn(**data)
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
         if topic in ("net.up", "net.down", "stress.high", "stress.normal", "feature.error"):
             try:
                 RESILIENCE_LOGGER.log(ErrorLevel.INFO, f"{topic} {data}", feature="Synergy")
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
 
     def toast(self, text):
@@ -55708,7 +56230,8 @@ class SynergyHub:
         while not self._stop.is_set():
             try:
                 self.sample()
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
             self._stop.wait(0.6 if first else (self.TICK * 2 if self.shedding else self.TICK))
             first = False
@@ -55776,7 +56299,8 @@ class SynergyHub:
                     raw["down_kbps"] = max(0.0, (io.bytes_recv - self._net_prev[1]) / dt / 1024.0)
                     raw["up_kbps"] = max(0.0, (io.bytes_sent - self._net_prev[2]) / dt / 1024.0)
                 self._net_prev = (now, io.bytes_recv, io.bytes_sent)
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
 
             def _ports():
@@ -55796,7 +56320,8 @@ class SynergyHub:
         if raw["online"] is not False:
             try:
                 weather_snapshot()          # refreshes in the background when stale
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
         w = weather_cache
         have = raw["online"] is not False and w.get("temp", NA) not in (NA, None)
@@ -55881,7 +56406,8 @@ class SynergyHub:
             for name in sorted(RESILIENCE_LOGGER.failed_features)[:3]:
                 alt = self.fallback_for(name)
                 add("warn", f"{name} failed earlier" + (f"; try: {alt}" if alt else ""), "Health")
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
         self.alerts = a
         c["alerts"] = a
@@ -55896,7 +56422,8 @@ class SynergyHub:
                 PERFORMANCE_MONITOR.record_snapshot()
             if CACHE_SYSTEM:
                 CACHE_SYSTEM.set("synergy_ctx", {k: v for k, v in ctx.items() if k != "alerts"}, ttl=30)
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
         self.save_state()
         return ctx
@@ -55930,7 +56457,8 @@ class SynergyHub:
     def _error_total():
         try:
             return sum(RESILIENCE_LOGGER.error_counts.values())
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             return 0
 
     def fallback_for(self, operation):
@@ -55941,7 +56469,8 @@ class SynergyHub:
             fs = globals().get("GLOBAL_FAILSAFE")
             if fs is not None and fs.fallback_map.get(op.lower()):
                 return fs.fallback_map[op.lower()]
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
         try:
             table = self.launch_table()
@@ -55953,7 +56482,8 @@ class SynergyHub:
                     if o != op and t[0] == cat and o not in failed and o != "Synergy_Center"]
             pool.sort(reverse=True)
             return ", ".join(title for _r, title in pool[:2]) or None
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             return None
 
     def record(self, op, category, seconds, failed):
@@ -55981,12 +56511,14 @@ class SynergyHub:
         try:
             if COMMAND_HISTORY:
                 COMMAND_HISTORY.add_command(op, category=str(category))   # searchable by name
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
         try:
             if PERFORMANCE_MONITOR:
                 PERFORMANCE_MONITOR.record_snapshot()
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
         sec = str(category).lower() in _SYN_SECURITY_CATEGORIES
         try:
@@ -56005,7 +56537,8 @@ class SynergyHub:
                                            details=f"{dt:.1f}s")
                 if failed:
                     self._hint_after_failure(op)
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
 
     def _hint_after_failure(self, op):
@@ -56046,7 +56579,8 @@ class SynergyHub:
                 op, fn = meta.get("operation"), meta.get("func")
                 if op and callable(fn):
                     table[op] = (meta.get("category", "general"), fn, meta.get("title", op), None)
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
         try:
             import inspect as _inspect
@@ -56058,7 +56592,8 @@ class SynergyHub:
                 if callable(fn) and op not in _SYN_QUIET:
                     title = table[op][2] if op in table else op.replace("_", " ")
                     table[op] = (cat, fn, title, key)
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
         try:
             table.update(_SYN_EXTRA_FEATURES)
@@ -56085,7 +56620,8 @@ class SynergyHub:
         try:
             import importlib.util as _iu
             info["ytdlp"] = bool(shutil.which("yt-dlp") or _iu.find_spec("yt_dlp"))
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
         info["ascii_ready"] = bool(info["ffmpeg"] or info["cv2"])
         self._media_cache = (time.time(), info)
@@ -56135,7 +56671,8 @@ class SynergyHub:
                 out.append(("Weather → Traffic", f"{icon} Roads model {flow:.0f}/100: slower driving, allow +30% travel time."))
             elif not live and online is False:
                 out.append(("Network → Traffic", "Traffic and weather advice uses time of day only while offline."))
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
         try:
             now = datetime.now()
@@ -56145,7 +56682,8 @@ class SynergyHub:
             w = c.get("weather") or {}
             if w.get("ok") and w.get("icon") in _SYN_BAD_WEATHER and d["classification"] in ("LIGHT", "MODERATE"):
                 out.append(("Weather → Calendar", f"{w['icon']} outside and a {d['classification'].lower()} month: good time for indoor work."))
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
         ports = c.get("ports") or {}
         if ports.get("exposed"):
@@ -56158,14 +56696,16 @@ class SynergyHub:
             st = AI_TACTICAL_BRIDGE.get_status()
             if not st.get("bridge_ready"):
                 out.append(("AI ↔ Tactical", "pyAI/tactical modules not installed: the AI-Tactical bridge is idle."))
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
         try:
             now_ops = self.top_features(2, hour=datetime.now().hour)
             if now_ops:
                 names = ", ".join(self.launch_table()[o][2] for o in now_ops)
                 out.append(("History → You", f"You often use {names} around this hour."))
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
         return out
 
@@ -56204,7 +56744,8 @@ def _synergy_media_fps(default=15):
     """Frame rate for ASCII video: eased automatically while the machine is busy."""
     try:
         return SYNERGY.media_profile(default)["fps"]
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return default
 
 
@@ -56243,7 +56784,8 @@ def _synergy_install_links():
             return SYNERGY.run_feature(_orig_safe_run, category, operation, func, *args, **kwargs)
         safe_run.__doc__ = _orig_safe_run.__doc__
         g["safe_run"] = safe_run
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
     # 2. Connectivity changes become events (so features react at once).
     try:
@@ -56253,11 +56795,13 @@ def _synergy_install_links():
             ok = _orig_rc(*a, **k)
             try:
                 SYNERGY.note_connectivity(ok)
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
             return ok
         g["_refresh_connectivity"] = _refresh_connectivity
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
     # 3. Background work slows down while the machine is busy.
     try:
@@ -56268,7 +56812,8 @@ def _synergy_install_links():
                 min_interval = max(min_interval, 15) * 4
             return _orig_bg(name, func, min_interval)
         g["_background_refresh"] = _background_refresh
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
     # 4. The sampler starts with the classic stack, and the shortcut sheet lists SY.
     try:
@@ -56283,10 +56828,12 @@ def _synergy_install_links():
                     if not any(s.get("key") == "SY" for s in lst):
                         lst.append({"key": "SY", "action": "Synergy Center",
                                     "description": "Linked live context, alerts and cross-feature advice"})
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
         g["_bootstrap_classic_stack"] = _bootstrap_classic_stack
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
     # 5. The Performance dashboard reads keys the monitors never returned (showed 0).
     try:
@@ -56308,7 +56855,8 @@ def _synergy_install_links():
             s.setdefault("entry_count", s.get("cached_items", 0))
             return s
         CacheSystem.get_stats = _cs_stats
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
     # 6. The Media scanner now recommends the built-in player when it can play.
     try:
@@ -56319,11 +56867,13 @@ def _synergy_install_links():
             try:
                 if SYNERGY.media().get("ascii_ready") and file_type in ("Video", "Audio"):
                     return "ASCII Cinema (built in), " + base
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
             return base
         media_optimizer.recommend_player = _recommend_player
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
     # 7. Remote dashboard / JSON stats carry the shared context.
     try:
@@ -56333,11 +56883,13 @@ def _synergy_install_links():
             s = _orig_ds()
             try:
                 s["synergy"] = SYNERGY.public_snapshot()
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
             return s
         g["get_dashboard_stats"] = get_dashboard_stats
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
     # 8. PyTextOS, the unified dashboard and the failsafe menu list the Synergy Center.
     try:
@@ -56346,7 +56898,8 @@ def _synergy_install_links():
                     "category": "system", "operation": "Synergy_Center", "func": feature_synergy_center}
             COMMAND_CENTER_ACTIONS.append(("synergy", meta))
             COMMAND_ACTION_MAP["synergy"] = meta
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
     # 9. The Widget Board gets a Synergy widget (built only if Textual is present).
     try:
@@ -56361,11 +56914,13 @@ def _synergy_install_links():
                 def _tick(self):
                     try:
                         self.update(_synergy_plain_panel())
-                    except Exception:
+                    except Exception as _exc:
+                        _syn_log_quiet(_exc)
                         pass
             return SynergyWidget(_synergy_plain_panel())
         register_textual_widget("synergy", "🔗 Synergy", _synergy_widget)
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
 
 
@@ -56399,7 +56954,8 @@ def _synergy_strip():
         tf = SYNERGY.top_features(1, hour=datetime.now().hour)
         if tf:
             segs.append(("⭐ " + SYNERGY.launch_table()[tf[0]][2], info))
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
     segs.append(("[SY] Synergy Center", dim))
     segs.append(("[AI] AI Console", dim))
@@ -56407,7 +56963,8 @@ def _synergy_strip():
         coming = _syn_next_event_text()
         if coming:
             segs.insert(0, (coming, warn))
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
     width = shutil.get_terminal_size((80, 20)).columns - 1
     out, used = [], 0
@@ -56526,7 +57083,8 @@ def _syn_screen_brief():
               f"(model: time of day{' x live weather' if live else ' only, weather unavailable'}; not a live traffic feed)")
         for r in traffic_optimizer.get_traffic_recommendations(h, icon if live else "☁️", int(100 - flow)):
             print(f"   {r}")
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
     try:
         now = datetime.now()
@@ -56535,7 +57093,8 @@ def _syn_screen_brief():
             y, mth = _syn_add_months(now.year, now.month, i)
             d = calendar_optimizer.analyze_schedule_density(y, mth)
             print(f"   {calendar.month_name[mth]:<10} {d['classification']}")
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
     print(f"\n{BOLD}Machine{RESET}  load {c.get('stress', 0):.0f}/100 ({c.get('verdict')}), readiness {c.get('readiness')}/100")
     ops = SYNERGY.top_features(3, hour=h)
@@ -56637,12 +57196,14 @@ def _syn_export():
     try:
         path = save_log_file("system", "Synergy_Report", text, prompt_user=False)
         log_to_database("system", "Synergy_Report", text, file_path=path, status="success")
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
     try:
         with open(os.path.join(DB_DIR, "synergy_report.json"), "w", encoding="utf-8") as f:
             json.dump(SYNERGY.public_snapshot(), f, indent=2, default=str)
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
     print(f"\n{COLORS['2'][0]}✅ Report saved to the Logs Center" + (f" ({path})" if path else "") + f" and {os.path.join(DB_DIR, 'synergy_report.json')}{RESET}")
     input(f"\n{BOLD}[ Press Enter to return... ]{RESET}")
@@ -56654,7 +57215,8 @@ def feature_synergy_center():
     try:
         if _internet_available():
             _cached_scan("latency", _measure_latency, ttl=10)   # shared with the Latency tools
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
     while True:
         launch = _syn_pick_launch()
@@ -56798,6 +57360,7 @@ class FeatureFailsafe:
                 time.sleep(1.5)
                 return fallback_func()
         except Exception as fallback_error:
+            _syn_log_quiet(fallback_error)
             # If fallback fails, use emergency failsafe
             return self._emergency_failsafe(feature_key, original_error, fallback_error)
 
@@ -56924,7 +57487,8 @@ def _syn_read_json(path, default):
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
         return data if isinstance(data, type(default)) else default
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return default
 
 
@@ -56937,7 +57501,8 @@ def _syn_write_json(path, data, private=False):
             json.dump(data, f)
         os.replace(tmp, path)
         return True
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return False
 
 
@@ -56955,7 +57520,8 @@ class SynergyRules:
             return (r["metric"] in _SYN_METRICS and r["op"] in (">", "<") and r["action"] in _SYN_ACTIONS
                     and (r["action"] != "queue" or bool(r.get("target")))
                     and float(r["value"]) == float(r["value"]) and float(r.get("seconds", 0)) >= 0)
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             return False
 
     def save(self):
@@ -57005,7 +57571,8 @@ class SynergyRules:
                 _syn_write_json(os.path.join(DB_DIR, "synergy_rule_report.json"),
                                 {"rule": self.describe(r), "when": datetime.now().isoformat(),
                                  "state": SYNERGY.public_snapshot()})
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
 
 
@@ -57155,7 +57722,8 @@ def _syn_search(query, limit=40):
     try:
         for h in COMMAND_HISTORY.search(query, limit=8):
             hits.append(("history", f"{h['command']}  ({h['execution_count']} runs, first {h['timestamp'][:16]})", None))
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
     for e in [str(e) for e in list(SYNERGY.events)[::-1] if q in str(e).lower()][:5]:
         hits.append(("event", e[:120], None))
@@ -57529,6 +58097,7 @@ def _syn_tool_version(cmd):
         line = (p.stdout or p.stderr or "").strip().splitlines()
         return (p.returncode == 0), (line[0][:80] if line else f"exit {p.returncode}")
     except Exception as e:
+        _syn_log_quiet(e)
         return False, type(e).__name__
 
 
@@ -57553,7 +58122,8 @@ def _syn_ytdlp_command():
         ff = _asciip_ffmpeg_exe()
         if ff:
             base += ["--ffmpeg-location", ff]
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
     return base
 
@@ -57563,7 +58133,8 @@ def _syn_deno():
     try:
         from deno import find_deno_bin
         return find_deno_bin()
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return shutil.which("deno")
 
 
@@ -57694,7 +58265,8 @@ def _synergy_offer_fallback(operation):
         return True
     except (EOFError, KeyboardInterrupt):
         return False
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return False
 
 
@@ -57707,7 +58279,8 @@ def _synergy_install_part2():
         try:
             extra = SYNERGY_RULES.evaluate(c)
             c["alerts"].extend(extra)          # same list object as SYNERGY.alerts
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
         return c
     hub.derive = _derive
@@ -57717,7 +58290,8 @@ def _synergy_install_part2():
         c = sample()
         try:
             SYNERGY_HISTORY.add(c)
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
         return c
     hub.sample = _sample
@@ -58084,7 +58658,8 @@ def _ai_status_text(processes=True):
             procs.sort(key=lambda p: p.get("memory_percent") or 0, reverse=True)
             lines.append("Using the most memory: " + ", ".join(
                 f"{p.get('name') or '?'} {p.get('memory_percent') or 0:.1f}%" for p in procs[:5]))
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
     return "\n".join(lines)
 
@@ -58113,7 +58688,8 @@ def _ai_attention(private=True):
     try:
         for t in (_syn_real_threats()[-3:] if private else []):
             items.append(f"[defence] {t.get('type')} ({t.get('severity')}): {t.get('description')}")
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
     for key, label in (("cpu", "CPU"), ("mem", "Memory")):
         vals = [v for v in SYNERGY_HISTORY.series(key, 3600) if v is not None]
@@ -58131,7 +58707,8 @@ def _ai_attention(private=True):
         items.append(f"[queue] waiting for you: {', '.join(_syn_task_title(t) for t in waiting[:4])} (AI console: /queue)")
     try:
         items += [f"[advice] {r}" for r in _ai_recommendations(_ai_probe_snapshot())[:3]]
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
     return "\n".join(items) if items else "Nothing needs attention right now."
 
@@ -58345,6 +58922,7 @@ def _ai_tool(name, args, share):
         print(f"  · used {name}")
         return out
     except Exception as exc:
+        _syn_log_quiet(exc)
         return f"tool failed: {exc}"
 
 
@@ -58712,7 +59290,8 @@ def _syn_store():
                 if _syn_secret_tool("lookup", "probe") == "probe":
                     _syn_store_kind = "keyring"
                 _syn_secret_tool("clear", "probe")
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
     return _syn_store_kind
 
@@ -58776,7 +59355,8 @@ def _syn_save_keys(saved):
                     raise OSError
                 data.setdefault("_keyring", []).append(name)
                 continue
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
         data[name] = value                  # key storage failed: keep the key rather than lose it
     for name, (where, value) in _syn_keys_unread.items():
@@ -58791,7 +59371,8 @@ def _syn_save_keys(saved):
             if name not in data.get("_keyring", []):
                 try:
                     _syn_secret_tool("clear", name)
-                except Exception:
+                except Exception as _exc:
+                    _syn_log_quiet(_exc)
                     pass
     _syn_keys_cache["stamp"] = None
     return ok
@@ -58808,7 +59389,8 @@ def _syn_timeline_add(kind, text):
 def _syn_iso_ts(value):
     try:
         return datetime.fromisoformat(value).timestamp()
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return None
 
 
@@ -59164,7 +59746,8 @@ def _syn_screen_translate():
 def _syn_real_threats():
     try:
         return [t for t in defence_ai.threat_log if t.get("type") in _SYN_REAL_THREATS]
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return []
 
 
@@ -59456,7 +60039,8 @@ def _ai_number(key, values):
 def _ai_remember(key, values):
     try:
         _ai_last.update(key=key, values=dict(values), result=_ai_number(key, values))
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
 
 
@@ -59666,7 +60250,8 @@ def _synergy_install_part4():
         c = sample()
         try:
             SYNERGY_DAILY.add(c)
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
         return c
     SYNERGY.sample = _sample
@@ -60418,7 +61003,8 @@ def _syn_notify(text):
             winsound.MessageBeep()
         elif shutil.which("notify-send") and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
             subprocess.Popen(["notify-send", "pythonOScmd", text], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
 
 
@@ -60520,7 +61106,8 @@ def _synergy_install_part5():
         c = sample()
         try:
             _syn_reminder_tick()
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
         return c
     SYNERGY.sample = _sample
@@ -61344,7 +61931,8 @@ def _syn_watch_requests():
         finally:
             try:
                 SYNERGY_CALLS.add((urlparse(str(url)).hostname or "?")[:60], (time.time() - t0) * 1000, ok, why)
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
     request._syn = True
     requests.Session.request = request
@@ -61598,7 +62186,8 @@ import shlex as _si_shlex
 def _syn_is_windows():
     try:
         return os.name == "nt" or platform.system() == "Windows"
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return os.name == "nt"
 
 
@@ -61672,7 +62261,8 @@ def _syn_redact_cmd(cmd):
         cmd = _re.sub(r"echo\s+(['\"]).*?\1\s*\|\s*sudo\s+-S", "sudo -S", cmd)
         cmd = _re.sub(r"echo\s+\S+\s*\|\s*sudo\s+-S", "sudo -S", cmd)
         return cmd
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return cmd
 
 
@@ -61708,9 +62298,11 @@ def _syn_scrub_install_log():
                 fh.write("\n".join(out) + "\n")
             try:
                 os.chmod(p, 0o600)
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 pass
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
 
 
@@ -61727,7 +62319,8 @@ def _syn_import_ok(mod):
     try:
         import importlib
         return importlib.util.find_spec(mod) is not None
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return False
 
 
@@ -61791,7 +62384,8 @@ def _syn_pip_install_many(packages, local=False, show=True):
 # Clean any historical password leak as soon as this module loads.
 try:
     _syn_scrub_install_log()
-except Exception:
+except Exception as _exc:
+    _syn_log_quiet(_exc)
     pass
 
 _synergy_install_part7()
@@ -61946,7 +62540,8 @@ def _syn_query(argv):
         r = subprocess.run([exe] + argv[1:], capture_output=True, timeout=120,
                            stdin=subprocess.DEVNULL)
         return r.returncode, r.stdout.decode("utf-8", "replace")
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return None
 
 
@@ -61968,7 +62563,8 @@ def _syn_pkg_state(mgr, pkg, head=()):
                 norm = lambda s: re.sub(r"[-_.]+", "-", s or "").lower()
                 return any(norm(d.metadata["Name"]) == norm(base)
                            for d in md.distributions(path=[target]))
-            except Exception:
+            except Exception as _exc:
+                _syn_log_quiet(_exc)
                 return None
         if "pip" in head and "-m" in head:
             py = [t for t in head[:head.index("-m")] if t not in ("sudo", "doas") and not t.startswith("-")]
@@ -62192,7 +62788,8 @@ def _syn_run_catalog_commands(cmd_list, app_key=None, entry=None, os_key=None):
     if app_key and isinstance(entry, dict) and os_key:
         try:
             _register_dynamic_app(app_key, entry, os_key)
-        except Exception:
+        except Exception as _exc:
+            _syn_log_quiet(_exc)
             pass
     if bad:
         print(f"\n  {len(bad)} did not install: " + ", ".join(str(b)[:60] for b in bad))
@@ -62230,7 +62827,8 @@ def run_classic_command_center_safe():
     # ensure optional dependencies are checked as well
     try:
         _handle_import_errors()
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         pass
 
     while True:
@@ -62301,7 +62899,8 @@ def detect_display_capabilities_safe():
 
         return "classic"
 
-    except Exception:
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
         return "classic"
 
 # ================================================================================
@@ -62452,7 +63051,8 @@ def _embedded_recovery_menu():
         except:
             try:
                 print(msg, end=end)
-            except:
+            except BaseException as _exc:
+                _syn_log_quiet(_exc)
                 pass
 
     safe_print("")
