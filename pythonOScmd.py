@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """pythonOScmd - Unified Terminal Operating System."""
 
-__version__ = "27.3"  # v27.3: silent failures now recorded to the resilience log
+__version__ = "27.5"  # v27.5: subprocess.run calls now share one error-logging wrapper
 __all__ = ["PythonOSCore", "setup_logger", "initialize_core", "run_pytextos", "run_classic_command_center", "extract_embedded_files"]
 
 ################################################################################
@@ -11,7 +11,7 @@ __all__ = ["PythonOSCore", "setup_logger", "initialize_core", "run_pytextos", "r
 # Author: Ahmed Sayyed
 # Incantation: "By the power of Python, I summon forth the Terminal OS! Let it be a realm of endless possibilities, where code and creativity intertwine. May it run with the speed of light and the wisdom of ages. So mote it be!"
 # Incantation: "Dragonclaw Suche Orangatang DiluteChimp Crypto Washington Adam Religion Precession Python Terminal OS.
-# Version: pythonOScmd27.3
+# Version: pythonOScmd27.5
 # Description: Terminal OS with monitoring, security tools, media capabilities, Communitatio Pen and Defence tools.
 # What if the OS can be like a game and a learning experience Like a terminal-based T.V. with all the features you could want?
 # TABLE OF CONTENTS:
@@ -93,6 +93,56 @@ def _syn_log_quiet(exc, feature=None):
         RESILIENCE_LOGGER.log(ErrorLevel.INFO, "handled exception", feature=feature, error=exc)
     except Exception:
         pass
+
+
+def _syn_subprocess_run(*args, feature=None, **kwargs):
+    """Drop-in replacement for subprocess.run(): identical arguments, identical
+    return value, identical exceptions -- it changes nothing about what a
+    caller sees or catches. The only addition: an exception subprocess.run
+    would have raised (command missing, timeout, check=True failure, ...) is
+    recorded in the resilience log before being re-raised exactly as before,
+    and a non-raising non-zero exit (check=False, the default) is recorded
+    too. This exists because the program's ~67 subprocess.run call sites each
+    handled errors a little differently; this gives them one shared place
+    that never fails silently, without changing any of their individual
+    argument choices (cwd, env, capture_output, timeout, check, ...)."""
+    try:
+        if feature is None:
+            import sys as _sls
+            feature = _sls._getframe(1).f_code.co_name
+    except Exception:
+        feature = "System"
+    try:
+        result = subprocess.run(*args, **kwargs)
+        if getattr(result, "returncode", 0):
+            _syn_log_quiet(RuntimeError(f"exit {result.returncode}: {args[0] if args else kwargs.get('args')}"), feature=feature)
+        return result
+    except Exception as _exc:
+        _syn_log_quiet(_exc, feature=feature)
+        raise
+
+
+def _syn_os_system(cmd, feature=None):
+    """Drop-in replacement for os.system(): identical shell semantics and
+    return code (so `if _syn_os_system(cmd) == 0:` checks keep working), but
+    a non-zero exit or a failure to even start the shell is recorded in the
+    resilience log instead of silently vanishing. No change to what appears
+    on screen -- the command still runs attached to the real console exactly
+    as os.system would."""
+    try:
+        if feature is None:
+            import sys as _sls
+            feature = _sls._getframe(1).f_code.co_name
+    except Exception:
+        feature = "System"
+    try:
+        rc = subprocess.call(cmd, shell=True)
+        if rc != 0:
+            _syn_log_quiet(RuntimeError(f"exit {rc}: {cmd}"), feature=feature)
+        return rc
+    except Exception as _exc:
+        _syn_log_quiet(_exc, feature=feature)
+        return -1
 
 if sys.platform == 'win32':
     # Force UTF-8 for all Python I/O
@@ -553,7 +603,7 @@ def verify_core_functionality() -> bool:
     
     # Check subprocess
     try:
-        result = subprocess.run(['python', '--version'], capture_output=True, timeout=2)
+        result = _syn_subprocess_run(['python', '--version'], capture_output=True, timeout=2)
         checks.append(('Subprocess', result.returncode == 0))
     except Exception as e:
         checks.append(('Subprocess', False, str(e)))
@@ -10547,7 +10597,7 @@ def _scan_wifi():
     import subprocess, shutil as _sh
     try:
         if os.name == "nt":
-            out = subprocess.run(["netsh", "wlan", "show", "networks", "mode=bssid"],
+            out = _syn_subprocess_run(["netsh", "wlan", "show", "networks", "mode=bssid"],
                                  capture_output=True, text=True, timeout=8).stdout
             nets, cur = [], {}
             for line in out.splitlines():
@@ -10562,7 +10612,7 @@ def _scan_wifi():
             if cur: nets.append(cur)
             return nets
         if _sh.which("nmcli"):
-            out = subprocess.run(["nmcli", "-t", "-f", "SSID,SIGNAL,SECURITY", "dev", "wifi"],
+            out = _syn_subprocess_run(["nmcli", "-t", "-f", "SSID,SIGNAL,SECURITY", "dev", "wifi"],
                                  capture_output=True, text=True, timeout=8).stdout
             nets = []
             for line in out.splitlines():
@@ -10574,7 +10624,7 @@ def _scan_wifi():
         if sys.platform == "darwin":
             air = "/System/Library/PrivateFrameworks/Apple80211.framework/Versions/Current/Resources/airport"
             if os.path.exists(air):
-                out = subprocess.run([air, "-s"], capture_output=True, text=True, timeout=8).stdout
+                out = _syn_subprocess_run([air, "-s"], capture_output=True, text=True, timeout=8).stdout
                 nets = []
                 for line in out.splitlines()[1:]:
                     c = line.split()
@@ -10591,18 +10641,18 @@ def _scan_bluetooth():
     import subprocess, shutil as _sh
     try:
         if _sh.which("bluetoothctl"):
-            out = subprocess.run(["bluetoothctl", "devices"], capture_output=True, text=True, timeout=6).stdout
+            out = _syn_subprocess_run(["bluetoothctl", "devices"], capture_output=True, text=True, timeout=6).stdout
             return [{"name": " ".join(l.split()[2:]), "mac": l.split()[1]}
                     for l in out.splitlines() if l.startswith("Device ")]
         if sys.platform == "darwin" and _sh.which("system_profiler"):
-            out = subprocess.run(["system_profiler", "SPBluetoothDataType"],
+            out = _syn_subprocess_run(["system_profiler", "SPBluetoothDataType"],
                                  capture_output=True, text=True, timeout=10).stdout
             return [{"name": l.strip().rstrip(":"), "mac": ""} for l in out.splitlines()
                     if l.strip().endswith(":") and "Bluetooth" not in l][:12]
         if os.name == "nt":
             ps = ("Get-PnpDevice -Class Bluetooth -PresentOnly | "
                   "Where-Object {$_.FriendlyName} | Select-Object -ExpandProperty FriendlyName")
-            out = subprocess.run(["powershell", "-NoProfile", "-Command", ps],
+            out = _syn_subprocess_run(["powershell", "-NoProfile", "-Command", ps],
                                  capture_output=True, text=True, timeout=10).stdout
             return [{"name": l.strip(), "mac": ""} for l in out.splitlines() if l.strip()]
     except Exception as _exc:
@@ -13984,7 +14034,7 @@ def init_audio_device():
 
         return None
     try:
-        res = subprocess.run(
+        res = _syn_subprocess_run(
             ["pactl", "info"],
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -15029,7 +15079,7 @@ def _database_settings():
     elif choice == '3':
         print(f"\n{COLORS['6'][0]}Opening: {DB_DIR}{RESET}")
         if os.name == 'posix':
-            os.system(f"xdg-open '{DB_DIR}' 2>/dev/null || nautilus '{DB_DIR}' 2>/dev/null || echo 'Please open manually'")
+            _syn_os_system(f"xdg-open '{DB_DIR}' 2>/dev/null || nautilus '{DB_DIR}' 2>/dev/null || echo 'Please open manually'")
 
     input(f"\n{BOLD}[ ⌨️ Press Enter to continue... ]{RESET}")
 
@@ -16628,14 +16678,14 @@ def _launch_dynamic_target(path):
             subprocess.Popen(["/bin/sh", path])
             return True
         if os.name == 'nt':
-            os.system(f'start "" "{path}"')
+            _syn_os_system(f'start "" "{path}"')
         elif platform.system() == "Darwin":
-            os.system(f'open "{path}"')
+            _syn_os_system(f'open "{path}"')
         else:
             if os.access(path, os.X_OK):
-                os.system(f'"{path}" &')
+                _syn_os_system(f'"{path}" &')
             else:
-                os.system(f'xdg-open "{path}" >/dev/null 2>&1 &')
+                _syn_os_system(f'xdg-open "{path}" >/dev/null 2>&1 &')
         return True
     except Exception as _exc:
         _syn_log_quiet(_exc)
@@ -16699,11 +16749,11 @@ def feature_dynamic_folder_center():
         if choice == 'O':
             path = os.path.abspath(_get_dynamic_apps_dir())
             if os.name == 'nt':
-                os.system(f'start "" "{path}"')
+                _syn_os_system(f'start "" "{path}"')
             elif platform.system() == "Darwin":
-                os.system(f'open "{path}"')
+                _syn_os_system(f'open "{path}"')
             else:
-                os.system(f'xdg-open "{path}" >/dev/null 2>&1 &')
+                _syn_os_system(f'xdg-open "{path}" >/dev/null 2>&1 &')
             time.sleep(1)
             continue
         if choice == 'R':
@@ -21980,7 +22030,7 @@ def feature_burpsuite():
         print(f"\n{COLORS['4'][0]}⚠️  Burp Suite not found in standard locations{RESET}")
         custom = input(f"\n{BOLD}Enter custom Burp Suite path or command (or Enter to skip): {RESET}").strip()
         if custom:
-            os.system(f'{custom} &')
+            _syn_os_system(f'{custom} &')
 
     input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
 
@@ -22095,11 +22145,11 @@ def feature_hydra_bruteforce():
                 cmd = f'hydra -l {username} -p {password} {target} {service}'
 
             print(f"\n{COLORS['6'][0]}Executing: {cmd}{RESET}\n")
-            os.system(cmd)
+            _syn_os_system(cmd)
     elif choice == '5':
         cmd = input("Enter full hydra command: ").strip()
         if cmd:
-            os.system(cmd)
+            _syn_os_system(cmd)
 
     input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
 
@@ -22176,7 +22226,7 @@ def feature_install_pentest_tools():
                 print(cmd)
                 continue
             print(f"{COLORS['6'][0]}Executing: {cmd}{RESET}")
-            os.system(cmd)
+            _syn_os_system(cmd)
     input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
 
 # --- PEN TEST 600% ENHANCEMENT: 27-FEATURE SYSTEM WITH ALGORITHMS ---
@@ -23608,8 +23658,8 @@ def feature_adblocker_setup():
         if os.name != 'nt':
             apply = input("\n🔧 Apply now to /etc/resolv.conf? (requires sudo) [y/n]: ").strip().lower()
             if apply == 'y':
-                os.system("sudo bash -c 'echo \"nameserver 94.140.14.14\" > /etc/resolv.conf'")
-                os.system("sudo bash -c 'echo \"nameserver 94.140.15.15\" >> /etc/resolv.conf'")
+                _syn_os_system("sudo bash -c 'echo \"nameserver 94.140.14.14\" > /etc/resolv.conf'")
+                _syn_os_system("sudo bash -c 'echo \"nameserver 94.140.15.15\" >> /etc/resolv.conf'")
                 print(f"{COLORS['2'][0]}✅ DNS updated!{RESET}")
     elif choice == '4':
         print(f"\n{COLORS['6'][0]}Downloading ad-blocking hosts file...{RESET}")
@@ -23682,7 +23732,7 @@ def feature_vpn_management():
             print("  ListenPort = 51820")
             run = input("\n🚀 Run setup wizard? [y/n]: ").strip().lower()
             if run == 'y':
-                os.system("sudo wg")
+                _syn_os_system("sudo wg")
     elif choice == '2':
         if not wg_installed:
             print(f"{COLORS['1'][0]}❌ WireGuard not installed!{RESET}")
@@ -23690,12 +23740,12 @@ def feature_vpn_management():
             print(f"\n{COLORS['6'][0]}WireGuard Client Setup:{RESET}")
             config_path = input("📂 Enter path to .conf file: ").strip()
             if os.path.exists(config_path):
-                os.system(f"sudo wg-quick up {config_path}")
+                _syn_os_system(f"sudo wg-quick up {config_path}")
             else:
                 print(f"{COLORS['1'][0]}❌ Config file not found{RESET}")
     elif choice == '3':
         if wg_installed:
-            os.system("sudo wg show")
+            _syn_os_system("sudo wg show")
         else:
             print(f"{COLORS['1'][0]}❌ WireGuard not installed{RESET}")
     elif choice == '4':
@@ -23712,12 +23762,12 @@ def feature_vpn_management():
         else:
             config_path = input("📂 Enter path to .ovpn file: ").strip()
             if os.path.exists(config_path):
-                os.system(f"sudo openvpn --config {config_path}")
+                _syn_os_system(f"sudo openvpn --config {config_path}")
             else:
                 print(f"{COLORS['1'][0]}❌ Config file not found{RESET}")
     elif choice == '6':
         if ovpn_installed:
-            os.system("sudo systemctl status openvpn")
+            _syn_os_system("sudo systemctl status openvpn")
         else:
             print(f"{COLORS['1'][0]}❌ OpenVPN not installed{RESET}")
     elif choice == '7':
@@ -23762,7 +23812,7 @@ def feature_pihole_management():
             _syn_install_cmd("curl -sSL https://install.pi-hole.net | bash")
     elif choice == '2':
         if pihole_installed:
-            os.system("pihole status")
+            _syn_os_system("pihole status")
         else:
             print(f"{COLORS['1'][0]}❌ Pi-hole not installed{RESET}")
     elif choice == '3':
@@ -23778,17 +23828,17 @@ def feature_pihole_management():
             pass
     elif choice == '4':
         if pihole_installed:
-            os.system("pihole -up")
+            _syn_os_system("pihole -up")
         else:
             print(f"{COLORS['1'][0]}❌ Pi-hole not installed{RESET}")
     elif choice == '5':
         if pihole_installed:
-            os.system("pihole -c -e")
+            _syn_os_system("pihole -c -e")
         else:
             print(f"{COLORS['1'][0]}❌ Pi-hole not installed{RESET}")
     elif choice == '6':
         if pihole_installed:
-            os.system("pihole -r")
+            _syn_os_system("pihole -r")
         else:
             print(f"{COLORS['1'][0]}❌ Pi-hole not installed{RESET}")
 
@@ -23833,7 +23883,7 @@ def feature_threat_intelligence():
         target = input("🎯 Enter target IP/hostname: ").strip()
         if target:
             if check_pentest_tool('nmap'):
-                os.system(f"nmap -F {target}")
+                _syn_os_system(f"nmap -F {target}")
             else:
                 print(f"{COLORS['1'][0]}❌ nmap not installed{RESET}")
     elif choice == '3':
@@ -23855,22 +23905,22 @@ def feature_threat_intelligence():
         domain = input("🌐 Enter domain: ").strip()
         if domain:
             if check_pentest_tool('whois'):
-                os.system(f"whois {domain}")
+                _syn_os_system(f"whois {domain}")
             else:
                 print(f"{COLORS['1'][0]}❌ whois not installed. Install: sudo apt-get install whois{RESET}")
     elif choice == '5':
         domain = input("🌐 Enter domain for DNS enum: ").strip()
         if domain:
             if check_pentest_tool('dig'):
-                os.system(f"dig {domain} ANY")
+                _syn_os_system(f"dig {domain} ANY")
             elif check_pentest_tool('nslookup'):
-                os.system(f"nslookup {domain}")
+                _syn_os_system(f"nslookup {domain}")
             else:
                 print(f"{COLORS['1'][0]}❌ DNS tools not found{RESET}")
     elif choice == '6':
         domain = input("🌐 Enter domain: ").strip()
         if domain:
-            os.system(f"openssl s_client -connect {domain}:443 -showcerts < /dev/null 2>/dev/null | openssl x509 -noout -text")
+            _syn_os_system(f"openssl s_client -connect {domain}:443 -showcerts < /dev/null 2>/dev/null | openssl x509 -noout -text")
 
     input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
 
@@ -23904,27 +23954,27 @@ def feature_devsecops():
         if check_pentest_tool('pytest'):
             test_path = input("📂 Enter test directory [./tests]: ").strip() or "./tests"
             print(f"\n{COLORS['6'][0]}Running pytest security tests...{RESET}")
-            os.system(f"pytest {test_path} -v")
+            _syn_os_system(f"pytest {test_path} -v")
         else:
             print(f"{COLORS['1'][0]}❌ pytest not installed. Install: {sys.executable} -m pip install pytest{RESET}")
     elif choice == '2':
         if check_pentest_tool('bandit'):
             target = input("📂 Enter path to scan [.]: ").strip() or "."
             print(f"\n{COLORS['6'][0]}Running Bandit security scanner...{RESET}")
-            os.system(f"bandit -r {target}")
+            _syn_os_system(f"bandit -r {target}")
         else:
             print(f"{COLORS['1'][0]}❌ Bandit not installed. Install: {sys.executable} -m pip install bandit{RESET}")
     elif choice == '3':
         if check_pentest_tool('safety'):
             print(f"\n{COLORS['6'][0]}Checking dependencies for vulnerabilities...{RESET}")
-            os.system("safety check")
+            _syn_os_system("safety check")
         else:
             print(f"{COLORS['1'][0]}❌ Safety not installed. Install: {sys.executable} -m pip install safety{RESET}")
     elif choice == '4':
         if check_pentest_tool('trufflehog'):
             repo = input("📂 Enter repo path [.]: ").strip() or "."
             print(f"\n{COLORS['6'][0]}Scanning for secrets...{RESET}")
-            os.system(f"trufflehog filesystem {repo}")
+            _syn_os_system(f"trufflehog filesystem {repo}")
         else:
             print(f"{COLORS['1'][0]}❌ TruffleHog not installed. Install: {sys.executable} -m pip install trufflehog{RESET}")
     elif choice == '5':
@@ -23932,7 +23982,7 @@ def feature_devsecops():
         if image:
             if check_pentest_tool('docker'):
                 print(f"\n{COLORS['6'][0]}Scanning Docker image...{RESET}")
-                os.system(f"docker scan {image}")
+                _syn_os_system(f"docker scan {image}")
             else:
                 print(f"{COLORS['1'][0]}❌ Docker not installed{RESET}")
     elif choice == '6':
@@ -23975,7 +24025,7 @@ def feature_vpn_management():
         defence_ai.analyze_threat('SECURITY', 'LOW', 'OpenVPN installed')
     elif choice == '3':
         print(f"\n{COLORS['2'][0]}VPN Status:{RESET}")
-        os.system("sudo systemctl status wg-quick@wg0 2>/dev/null || echo 'No WireGuard instance'")
+        _syn_os_system("sudo systemctl status wg-quick@wg0 2>/dev/null || echo 'No WireGuard instance'")
     elif choice == '4':
         print(f"\n{COLORS['2'][0]}Encryption Configuration:{RESET}")
         print("  ChaCha20-Poly1305: ✓ Recommended")
@@ -24008,7 +24058,7 @@ def feature_adblocker_setup():
     elif choice == '4':
         test_domain = "ads.example.com"
         print(f"\n{COLORS['2'][0]}Testing: nslookup {test_domain}{RESET}")
-        os.system(f"nslookup {test_domain} 127.0.0.1 2>/dev/null || echo 'Test skipped'")
+        _syn_os_system(f"nslookup {test_domain} 127.0.0.1 2>/dev/null || echo 'Test skipped'")
     input(f"\n{BOLD}[ Press Enter to return... ]{RESET}")
 
 def feature_pihole_management():
@@ -24025,16 +24075,16 @@ def feature_pihole_management():
         print(f"\n{COLORS['2'][0]}Pi-hole Dashboard (http://pi.hole/admin){RESET}")
     elif choice == '2':
         print(f"\n{COLORS['2'][0]}Recent Query Log:{RESET}")
-        os.system("tail -n 20 /var/log/pihole/pihole.log 2>/dev/null || echo 'Logs not available'")
+        _syn_os_system("tail -n 20 /var/log/pihole/pihole.log 2>/dev/null || echo 'Logs not available'")
     elif choice == '3':
         print(f"\n{COLORS['2'][0]}Update gravity database{RESET}")
-        os.system("sudo pihole -g 2>/dev/null || echo 'Gravity update skipped'")
+        _syn_os_system("sudo pihole -g 2>/dev/null || echo 'Gravity update skipped'")
     elif choice == '4':
         status = input("Enable (E) or Disable (D): ").strip().upper()
         if status == 'E':
-            os.system("sudo pihole enable 2>/dev/null || echo 'Command skipped'")
+            _syn_os_system("sudo pihole enable 2>/dev/null || echo 'Command skipped'")
         elif status == 'D':
-            os.system("sudo pihole disable 2>/dev/null || echo 'Command skipped'")
+            _syn_os_system("sudo pihole disable 2>/dev/null || echo 'Command skipped'")
     input(f"\n{BOLD}[ Press Enter to return... ]{RESET}")
 
 def feature_threat_intelligence():
@@ -24055,11 +24105,11 @@ def feature_devsecops():
         path = input("Enter Python file/directory: ").strip()
         if path and os.path.exists(path):
             print(f"\n{COLORS['2'][0]}Running Bandit on {path}...{RESET}")
-            os.system(f"bandit -r {path} 2>/dev/null || echo 'Bandit not installed'")
+            _syn_os_system(f"bandit -r {path} 2>/dev/null || echo 'Bandit not installed'")
         defence_ai.analyze_threat('SECURITY', 'LOW', 'Code security scan completed')
     elif choice == '2':
         print(f"\n{COLORS['2'][0]}Running pytest...{RESET}")
-        os.system("pytest . -v 2>/dev/null || echo 'Pytest not configured'")
+        _syn_os_system("pytest . -v 2>/dev/null || echo 'Pytest not configured'")
     elif choice == '3':
         path = input("Enter directory to scan: ").strip()
         if path:
@@ -24068,9 +24118,9 @@ def feature_devsecops():
     elif choice == '4':
         print(f"\n{COLORS['2'][0]}Running Safety check...{RESET}")
         # Prefer native safety check; if missing try safe installer (handles PEP 668)
-        if os.system("safety check 2>/dev/null") != 0:
+        if _syn_os_system("safety check 2>/dev/null") != 0:
             if safe_install_package('safety'):
-                os.system('safety check')
+                _syn_os_system('safety check')
             else:
                 print(f"{COLORS['1'][0]}Safety not available and auto-install failed{RESET}")
     input(f"\n{BOLD}[ Press Enter to return... ]{RESET}")
@@ -24216,14 +24266,14 @@ def feature_social_analyzer():
             cmd = [sys.executable, "-m", "social_analyzer"] + args
             # fallback to __main__.py if module invocation fails
             try:
-                subprocess.run(cmd, env=env, check=True)
+                _syn_subprocess_run(cmd, env=env, check=True)
                 return
             except Exception:
                 main_script = os.path.join(social_dir, "social_analyzer", "__main__.py")
                 if os.path.isfile(main_script):
                     cmd = [sys.executable, main_script] + args
         try:
-            subprocess.run(cmd, env=env)
+            _syn_subprocess_run(cmd, env=env)
         except Exception as e:
             print(f"Error executing social-analyzer: {e}")
 
@@ -24419,7 +24469,7 @@ def feature_sherlock_tool():
             username = input("Enter username to enumerate: ").strip()
             if username:
                 try:
-                    subprocess.run([sherlock_path, username])
+                    _syn_subprocess_run([sherlock_path, username])
                 except Exception as e:
                     print(f"Error executing sherlock: {e}")
     else:
@@ -24504,7 +24554,7 @@ def _run_cmd_capture(cmd, shell=False, timeout=900):
     if isinstance(cmd, str) and not shell:
         cmd = shlex.split(cmd)
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, shell=shell, timeout=timeout)
+        return _syn_subprocess_run(cmd, capture_output=True, text=True, shell=shell, timeout=timeout)
     except Exception as e:
         class _R: pass
         r = _R()
@@ -26859,7 +26909,7 @@ def feature_tui_tools():
         if not launch_cmd:
             print(f"Tool {tool_key} launcher not yet implemented.")
             return
-        os.system(launch_cmd)
+        _syn_os_system(launch_cmd)
 
     while True:
         _clear_screen()
@@ -27012,17 +27062,17 @@ def feature_tui_tools():
                 os_key = _detect_os_key()
 
             if os_key == "debian":
-                os.system("sudo apt update && sudo apt upgrade -y")
+                _syn_os_system("sudo apt update && sudo apt upgrade -y")
             elif os_key == "fedora":
-                os.system("sudo dnf check-update && sudo dnf upgrade -y")
+                _syn_os_system("sudo dnf check-update && sudo dnf upgrade -y")
             elif os_key == "arch":
-                os.system("sudo pacman -Syu")
+                _syn_os_system("sudo pacman -Syu")
             elif os_key == "alpine":
-                os.system("sudo apk update && sudo apk upgrade")
+                _syn_os_system("sudo apk update && sudo apk upgrade")
             elif os_key == "macos":
-                os.system("brew update && brew upgrade")
+                _syn_os_system("brew update && brew upgrade")
             elif os_key == "windows":
-                os.system("winget upgrade --all")
+                _syn_os_system("winget upgrade --all")
 
             if INSTALL_MANAGER:
                 INSTALL_MANAGER._log_install("system", "upgrade_all", f"All tools/packages upgraded", success=True)
@@ -32428,9 +32478,9 @@ def _open_url(url):
     if not url:
         return
     if os.name == 'nt':
-        os.system(f"start {url}")
+        _syn_os_system(f"start {url}")
     else:
-        os.system(f"$BROWSER '{url}' 2>/dev/null &")
+        _syn_os_system(f"$BROWSER '{url}' 2>/dev/null &")
 
 def launch_bpytop_monitor():
     """Launch bpytop system monitor inline - displays in terminal."""
@@ -33907,7 +33957,7 @@ def feature_network_toolkit():
             user = input("👤 Enter username (default root): ").strip() or "root"
             if ip:
                 print(f"🔗 Attempting SSH connection to {user}@{ip}...")
-                os.system(f"ssh {user}@{ip}")
+                _syn_os_system(f"ssh {user}@{ip}")
             input(f"\n{BOLD}[ 🚪 SSH Session Ended. Press Enter... ]{RESET}")
         elif net_choice == '3':
             print_header("🔎 Network Scan")
@@ -33988,7 +34038,7 @@ def feature_network_toolkit():
             user = input("👤 Enter username (default root): ").strip() or "root"
             if ip:
                 print(f"🔗 Attempting SSH connection to {user}@{ip}...")
-                os.system(f"ssh {user}@{ip}")
+                _syn_os_system(f"ssh {user}@{ip}")
             input(f"\n{BOLD}[ 🚪 SSH Session Ended. Press Enter... ]{RESET}")
         elif net_choice == '11':
             print_header("🔎 Local Network Scanner")
@@ -34083,7 +34133,7 @@ def sftp_ui():
     port = input("Port (22): ").strip() or "22"
     print("\nLaunching sftp. Type 'bye' or 'quit' to exit the session.")
     try:
-        os.system(f"sftp -P {port} {user}@{host}")
+        _syn_os_system(f"sftp -P {port} {user}@{host}")
     except Exception as e:
         print(f"Failed to start sftp: {e}")
     input("\n[ Press Enter to return ]")
@@ -34159,7 +34209,7 @@ def feature_terminal_trove():
         if _sudo_ok[0]:
             return True
         # Check if we already have an active sudo session
-        r = subprocess.run(["sudo", "-n", "true"],
+        r = _syn_subprocess_run(["sudo", "-n", "true"],
                            capture_output=True)
         if r.returncode == 0:
             _sudo_ok[0] = True
@@ -34167,7 +34217,7 @@ def feature_terminal_trove():
         # Need to prompt
         print("\n  \U0001f512 Root privileges needed for system install.")
         print(f"  OS: {_DISTRO or _SYS}  Arch: {_ARCH}  Pkg: {_PKG_MGR or 'none'}")
-        r2 = subprocess.run(["sudo", "-v"])
+        r2 = _syn_subprocess_run(["sudo", "-v"])
         if r2.returncode == 0:
             _sudo_ok[0] = True
             return True
@@ -34177,7 +34227,7 @@ def feature_terminal_trove():
     def _sudo_run(cmd, **kw):
         """Run a command with sudo. Ensures sudo session first."""
         _sudo_ensure()
-        return subprocess.run(["sudo"] + cmd, **kw)
+        return _syn_subprocess_run(["sudo"] + cmd, **kw)
 
     # ── default install paths (not always in $PATH) ───────────────────
     _HOME = os.path.expanduser("~")
@@ -35426,7 +35476,7 @@ def feature_terminal_trove():
                 parts.append(target_dir)
                 cwd = build_base  # git clone runs from base
 
-                r = subprocess.run(parts, cwd=cwd)
+                r = _syn_subprocess_run(parts, cwd=cwd)
                 if r.returncode != 0:
                     print(f"         \u2717 git clone failed.")
                     shutil.rmtree(build_base, ignore_errors=True)
@@ -35441,7 +35491,7 @@ def feature_terminal_trove():
             if needs_sudo:
                 r = _sudo_run(parts, cwd=cwd)
             else:
-                r = subprocess.run(parts, cwd=cwd)
+                r = _syn_subprocess_run(parts, cwd=cwd)
 
             if r.returncode != 0:
                 print(f"         \u26a0 Command returned exit code {r.returncode}")
@@ -35472,17 +35522,17 @@ def feature_terminal_trove():
                 bld = os.path.join(cwd, "build")
                 os.makedirs(bld, exist_ok=True)
                 print(f"  \U0001f4e6 Detected CMakeLists.txt → cmake build + install")
-                subprocess.run(["cmake", ".."], cwd=bld)
-                subprocess.run(["cmake", "--build", "."], cwd=bld)
+                _syn_subprocess_run(["cmake", ".."], cwd=bld)
+                _syn_subprocess_run(["cmake", "--build", "."], cwd=bld)
                 _sudo_run(["cmake", "--install", "."], cwd=bld)
             elif os.path.isfile(os.path.join(cwd, "meson.build")) and shutil.which("meson"):
                 print(f"  \U0001f4e6 Detected meson.build → meson build + install")
-                subprocess.run(["meson", "setup", "build"], cwd=cwd)
-                subprocess.run(["meson", "compile", "-C", "build"], cwd=cwd)
+                _syn_subprocess_run(["meson", "setup", "build"], cwd=cwd)
+                _syn_subprocess_run(["meson", "compile", "-C", "build"], cwd=cwd)
                 _sudo_run(["meson", "install", "-C", "build"], cwd=cwd)
             elif os.path.isfile(os.path.join(cwd, "Makefile")):
                 print(f"  \U0001f4e6 Detected Makefile → make && sudo make install")
-                subprocess.run(["make"], cwd=cwd)
+                _syn_subprocess_run(["make"], cwd=cwd)
                 _sudo_run(["make", "install"], cwd=cwd)
             else:
                 print(f"  \u26a0 Could not auto-detect build system in {cwd}")
@@ -35547,7 +35597,7 @@ def feature_terminal_trove():
         os.makedirs(build_dir, exist_ok=True)
 
         print(f"  \u2b07  git clone {clone_url} ...")
-        r = subprocess.run(["git", "clone", "--depth", "1", clone_url, build_dir],
+        r = _syn_subprocess_run(["git", "clone", "--depth", "1", clone_url, build_dir],
                            capture_output=True, text=True)
         if r.returncode != 0:
             print(f"  \u2717 git clone failed.")
@@ -35650,11 +35700,11 @@ def feature_terminal_trove():
             print(f"  \U0001f4e6 Detected CMakeLists.txt — cmake build...")
             bld = os.path.join(build_dir, "build")
             os.makedirs(bld, exist_ok=True)
-            r1 = subprocess.run(["cmake", ".."], cwd=bld)
+            r1 = _syn_subprocess_run(["cmake", ".."], cwd=bld)
             if r1.returncode == 0:
-                r2 = subprocess.run(["cmake", "--build", "."], cwd=bld)
+                r2 = _syn_subprocess_run(["cmake", "--build", "."], cwd=bld)
                 if r2.returncode == 0:
-                    r3 = subprocess.run(["sudo", "cmake", "--install", "."], cwd=bld)
+                    r3 = _syn_subprocess_run(["sudo", "cmake", "--install", "."], cwd=bld)
                     if r3.returncode == 0:
                         exe = shutil.which(name)
                         if exe:
@@ -35674,12 +35724,12 @@ def feature_terminal_trove():
         if not ok and has_meson and shutil.which("meson"):
             print(f"  \U0001f4e6 Detected meson.build — meson build...")
             bld = os.path.join(build_dir, "build")
-            r1 = subprocess.run(["meson", "setup", "build"], cwd=build_dir)
+            r1 = _syn_subprocess_run(["meson", "setup", "build"], cwd=build_dir)
             if r1.returncode == 0:
-                r2 = subprocess.run(["meson", "compile", "-C", "build"],
+                r2 = _syn_subprocess_run(["meson", "compile", "-C", "build"],
                                     cwd=build_dir)
                 if r2.returncode == 0:
-                    r3 = subprocess.run(
+                    r3 = _syn_subprocess_run(
                         ["sudo", "meson", "install", "-C", "build"],
                         cwd=build_dir)
                     if r3.returncode == 0:
@@ -35700,9 +35750,9 @@ def feature_terminal_trove():
         # ── Makefile project ───────────────────────────────────────
         if not ok and has_makefile:
             print(f"  \U0001f4e6 Detected Makefile — running make && sudo make install...")
-            r1 = subprocess.run(["make"], cwd=build_dir)
+            r1 = _syn_subprocess_run(["make"], cwd=build_dir)
             if r1.returncode == 0:
-                r2 = subprocess.run(["sudo", "make", "install"], cwd=build_dir)
+                r2 = _syn_subprocess_run(["sudo", "make", "install"], cwd=build_dir)
                 if r2.returncode == 0:
                     exe = shutil.which(name)
                     if exe:
@@ -36159,7 +36209,7 @@ def feature_terminal_trove():
             if not exe:
                 # ask rpm what files the package installed
                 try:
-                    rq = subprocess.run(
+                    rq = _syn_subprocess_run(
                         ["rpm", "-ql", pkg], capture_output=True, text=True)
                     if rq.returncode == 0:
                         for ln in rq.stdout.splitlines():
@@ -36211,7 +36261,7 @@ def feature_terminal_trove():
                         break
             if not exe:
                 try:
-                    rq = subprocess.run(
+                    rq = _syn_subprocess_run(
                         ["dpkg", "-L", pkg], capture_output=True, text=True)
                     if rq.returncode == 0:
                         for ln in rq.stdout.splitlines():
@@ -36262,7 +36312,7 @@ def feature_terminal_trove():
                         break
             if not exe:
                 try:
-                    rq = subprocess.run(
+                    rq = _syn_subprocess_run(
                         ["pacman", "-Ql", pkg], capture_output=True, text=True)
                     if rq.returncode == 0:
                         for ln in rq.stdout.splitlines():
@@ -36362,7 +36412,7 @@ def feature_terminal_trove():
                 print(f"  Registry: {rinfo}")
             input("  Press Enter...")
             return
-        os.system("clear" if os.name != "nt" else "cls")
+        _syn_os_system("clear" if os.name != "nt" else "cls")
         print(f"  \u25b6 Launching {name}  (quit the app to return)")
         print(f"  {'~'*56}\n")
 
@@ -36379,9 +36429,9 @@ def feature_terminal_trove():
 
         try:
             if exe.endswith(".py"):
-                ret = subprocess.run([sys.executable, exe], env=env)
+                ret = _syn_subprocess_run([sys.executable, exe], env=env)
             else:
-                ret = subprocess.run([exe], env=env)
+                ret = _syn_subprocess_run([exe], env=env)
             if ret.returncode != 0:
                 if abs(ret.returncode) > 1:
                     print(f"\n  \u26a0  {name} exited with code {ret.returncode}")
@@ -36420,12 +36470,12 @@ def feature_terminal_trove():
         pkg = rinfo.get("pkg", name)
         if "pip" in method and "system" in method:
             print(f"  Removing system pip package '{pkg}'...")
-            subprocess.run([sys.executable, "-m", "pip", "uninstall",
+            _syn_subprocess_run([sys.executable, "-m", "pip", "uninstall",
                             pkg, "-y", "--quiet"],
                            capture_output=True)
         elif method == "pipx":
             print(f"  Removing pipx package '{pkg}'...")
-            subprocess.run(["pipx", "uninstall", pkg],
+            _syn_subprocess_run(["pipx", "uninstall", pkg],
                            capture_output=True)
         # 4. remove registry entry
         _reg_del(name)
@@ -36442,7 +36492,7 @@ def feature_terminal_trove():
             return _cached_info[0]
 
         while True:
-            os.system("clear" if os.name != "nt" else "cls")
+            _syn_os_system("clear" if os.name != "nt" else "cls")
             inst = _installed(name)
             mark = "\u2713 Installed" if inst else "\u2717 Not installed"
             rinfo = _reg_get(name)
@@ -36849,7 +36899,7 @@ def feature_terminal_trove():
     filt = ""
 
     while True:
-        os.system("clear" if os.name != "nt" else "cls")
+        _syn_os_system("clear" if os.name != "nt" else "cls")
 
         # apply filter
         if filt:
@@ -36965,7 +37015,7 @@ class WiFiOptimizer:
 
 def _wifi_nmcli_available():
     try:
-        subprocess.run(["nmcli", "-v"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        _syn_subprocess_run(["nmcli", "-v"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return True
     except FileNotFoundError:
         return False
@@ -37449,7 +37499,7 @@ def _bluetoothctl_run(commands, timeout=8):
 
 def _bluetooth_available():
     try:
-        subprocess.run(["bluetoothctl", "--version"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        _syn_subprocess_run(["bluetoothctl", "--version"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return True
     except FileNotFoundError:
         return False
@@ -37740,7 +37790,7 @@ def feature_ai_center():
 
             if sub_choice == '1':
                 print(f"Opening ChatGPT...\\n")
-                os.system("$BROWSER 'https://chat.openai.com' 2>/dev/null &" if os.name != 'nt' else "start https://chat.openai.com")
+                _syn_os_system("$BROWSER 'https://chat.openai.com' 2>/dev/null &" if os.name != 'nt' else "start https://chat.openai.com")
                 print(f"{COLORS['2'][0]}✅ ChatGPT opened in your browser. Press Enter to continue...{RESET}")
                 input()
             elif sub_choice == '2':
@@ -37756,7 +37806,7 @@ def feature_ai_center():
 
             if sub_choice == '1':
                 print(f"Opening Google Gemini...\\n")
-                os.system("$BROWSER 'https://gemini.google.com' 2>/dev/null &" if os.name != 'nt' else "start https://gemini.google.com")
+                _syn_os_system("$BROWSER 'https://gemini.google.com' 2>/dev/null &" if os.name != 'nt' else "start https://gemini.google.com")
                 print(f"{COLORS['2'][0]}✅ Google Gemini opened in your browser. Press Enter to continue...{RESET}")
                 input()
             elif sub_choice == '2':
@@ -37772,7 +37822,7 @@ def feature_ai_center():
 
             if sub_choice == '1':
                 print(f"Opening Microsoft Copilot...\\n")
-                os.system("$BROWSER 'https://copilot.microsoft.com' 2>/dev/null &" if os.name != 'nt' else "start https://copilot.microsoft.com")
+                _syn_os_system("$BROWSER 'https://copilot.microsoft.com' 2>/dev/null &" if os.name != 'nt' else "start https://copilot.microsoft.com")
                 print(f"{COLORS['2'][0]}✅ Microsoft Copilot opened in your browser. Press Enter to continue...{RESET}")
                 input()
             elif sub_choice == '2':
@@ -37796,7 +37846,7 @@ def feature_ai_center():
 
             if sub_choice == '1':
                 print(f"Opening DeepSeek...\\n")
-                os.system("$BROWSER 'https://chat.deepseek.com' 2>/dev/null &" if os.name != 'nt' else "start https://chat.deepseek.com")
+                _syn_os_system("$BROWSER 'https://chat.deepseek.com' 2>/dev/null &" if os.name != 'nt' else "start https://chat.deepseek.com")
                 print(f"{COLORS['2'][0]}✅ DeepSeek opened in your browser. Press Enter to continue...{RESET}")
                 input()
             elif sub_choice == '2':
@@ -37812,7 +37862,7 @@ def feature_ai_center():
 
             if sub_choice == '1':
                 print(f"Opening Claude...\\n")
-                os.system("$BROWSER 'https://claude.ai' 2>/dev/null &" if os.name != 'nt' else "start https://claude.ai")
+                _syn_os_system("$BROWSER 'https://claude.ai' 2>/dev/null &" if os.name != 'nt' else "start https://claude.ai")
                 print(f"{COLORS['2'][0]}✅ Claude opened in your browser. Press Enter to continue...{RESET}")
                 input()
             elif sub_choice == '2':
@@ -39651,7 +39701,7 @@ def _pandoc_to_text(path, output_format="markdown"):
     if not shutil.which("pandoc"):
         return None, "Install 'pandoc' for formatted Word rendering"
     try:
-        result = subprocess.run(
+        result = _syn_subprocess_run(
             ["pandoc", "-t", output_format, path],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -39669,7 +39719,7 @@ def _read_doc(path):
     antiword = shutil.which("antiword")
     if antiword:
         try:
-            result = subprocess.run(
+            result = _syn_subprocess_run(
                 [antiword, path],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -39684,7 +39734,7 @@ def _read_doc(path):
     catdoc = shutil.which("catdoc")
     if catdoc:
         try:
-            result = subprocess.run(
+            result = _syn_subprocess_run(
                 [catdoc, path],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -40187,7 +40237,7 @@ def feature_latency_probe():
             print_header("🧭 Traceroute")
             cmd = "tracert" if os.name == 'nt' else "traceroute"
             if shutil.which(cmd):
-                os.system(f"{cmd} {target}")
+                _syn_os_system(f"{cmd} {target}")
             else:
                 print(f"❌ {cmd} not available.")
             input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
@@ -41160,7 +41210,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             try:
                 import shlex
                 args = shlex.split(cmd)
-                result = subprocess.run(args, capture_output=True, text=True, timeout=10)
+                result = _syn_subprocess_run(args, capture_output=True, text=True, timeout=10)
                 output = (result.stdout + "\n" + result.stderr).strip() or "(no output)"
             except Exception as e:
                 output = f"Error: {e}"
@@ -41883,7 +41933,7 @@ def feature_textual_media_lounge(start_dir=None, screenshot_path=None):
                 video_player(str(selected_video))
             else:
                 if shutil.which("ffplay"):
-                    subprocess.run(["ffplay", "-autoexit", str(selected_video)], check=False)
+                    _syn_subprocess_run(["ffplay", "-autoexit", str(selected_video)], check=False)
                 else:
                     print(f"{get_current_color()}✗{RESET} ffplay not found for: {selected_video}")
         except Exception as exc:
@@ -44640,7 +44690,7 @@ def _play_youtube_as_ascii(yt_url: str, cleanup: bool = True):
     cmd = downloader + ['--no-playlist', '-f', 'worstvideo[ext=mp4]+worstaudio/worst', '--merge-output-format', 'mp4', '-o', out_template, yt_url]
     print(f"⏬ Downloading (low-quality, fastest) — saving to {tmpdir}")
     try:
-        subprocess.run(cmd, check=True)
+        _syn_subprocess_run(cmd, check=True)
     except subprocess.CalledProcessError as e:
         print(f"❌ Download failed: {e}")
         input("\n[ ⌨️ Press Enter to return... ]")
@@ -44666,7 +44716,7 @@ def _play_youtube_as_ascii(yt_url: str, cleanup: bool = True):
         else:
             # fallback: try ffplay if available
             if shutil.which('ffplay'):
-                subprocess.run(['ffplay', '-autoexit', video_path])
+                _syn_subprocess_run(['ffplay', '-autoexit', video_path])
             else:
                 print('[!] No ASCII player available; ffplay not found either.')
     except Exception as e:
@@ -47106,7 +47156,7 @@ def feature_curses_file_browser():
                         curses.endwin()
                         editor = os.environ.get('EDITOR', 'nano' if sys.platform != 'win32' else 'notepad')
                         try:
-                            subprocess.run([editor, new_path])
+                            _syn_subprocess_run([editor, new_path])
                         except:
                             print(f"Could not open {new_path}")
                             input("Press Enter...")
@@ -50531,7 +50581,7 @@ Process Count: {len(psutil.pids())}
             elif "cmd" in item:
                 # Execute system command
                 if shutil.which(item["cmd"]):
-                    os.system(item["cmd"])
+                    _syn_os_system(item["cmd"])
                 else:
                     # Show error message (in real implementation, show in dashboard)
                     pass
@@ -50873,14 +50923,14 @@ Process Count: {len(psutil.pids())}
             if tool_name in tools:
                 cmd, desc = tools[tool_name]
                 if shutil.which(cmd):
-                    os.system(cmd)
+                    _syn_os_system(cmd)
                 else:
                     self._show_message(f"⚠️  {cmd} not installed. {desc} not available.", "warning")
 
         def _launch_file_manager(self, mgr_type: str) -> None:
             """Launch file manager."""
             if mgr_type == "curses":
-                safe_run(None, "File_Manager_Curses", lambda: os.system("mc"))
+                safe_run(None, "File_Manager_Curses", lambda: _syn_os_system("mc"))
             elif mgr_type == "textual":
                 try:
                     feature_file_manager_suite()
@@ -50888,7 +50938,7 @@ Process Count: {len(psutil.pids())}
                     self._show_message(f"Error launching file manager: {e}", "error")
             elif mgr_type == "superfile":
                 if shutil.which("spf"):
-                    os.system("spf")
+                    _syn_os_system("spf")
                 else:
                     self._show_message("Superfile not installed", "warning")
 
@@ -51926,7 +51976,7 @@ def feature_enhanced_display_suite():
             # Windows: Try Event Log via PowerShell
             if sys.platform == 'win32':
                 try:
-                    result = subprocess.run(
+                    result = _syn_subprocess_run(
                         ["powershell", "-Command", "Get-EventLog -LogName System -Newest 15 | Format-Table -AutoSize -Wrap"],
                         capture_output=True, text=True, timeout=5
                     )
@@ -52176,19 +52226,19 @@ Press Enter to launch"""
             return "Chess‑TUI", body
 
         def _launch_posting(self) -> None:
-            os.system("posting")
+            _syn_os_system("posting")
 
         def _launch_oxker(self) -> None:
-            os.system("oxker")
+            _syn_os_system("oxker")
 
         def _launch_durdraw(self) -> None:
-            os.system("durdraw")
+            _syn_os_system("durdraw")
 
         def _launch_superfile(self) -> None:
-            os.system("spf")
+            _syn_os_system("spf")
 
         def _launch_chess_tui(self) -> None:
-            os.system("chess-tui")
+            _syn_os_system("chess-tui")
 
         # --- Embedded widgets for first 5 external tools ---
         def _widget_posting(self):
@@ -52702,7 +52752,7 @@ Press Enter to launch"""
                 # WiFi scan on Windows
                 if sys.platform == 'win32':
                     try:
-                        result = subprocess.run(
+                        result = _syn_subprocess_run(
                             ["netsh", "wlan", "show", "interfaces"],
                             capture_output=True, text=True, timeout=5
                         )
@@ -52780,7 +52830,7 @@ Press Enter to launch"""
                 lines = ["Bluetooth Status:", ""]
                 if sys.platform == 'win32':
                     try:
-                        result = subprocess.run(
+                        result = _syn_subprocess_run(
                             ["powershell", "-Command",
                              "Get-PnpDevice -Class Bluetooth -ErrorAction SilentlyContinue | Select-Object Status, Name | Format-Table -AutoSize"],
                             capture_output=True, text=True, timeout=8
@@ -54587,7 +54637,7 @@ def _download_experimental_from_web():
         if choice == 'C':
             # GitHub CLI method
             try:
-                subprocess.run(["gh", "--version"], capture_output=True, check=True)
+                _syn_subprocess_run(["gh", "--version"], capture_output=True, check=True)
             except (subprocess.CalledProcessError, FileNotFoundError):
                 print(f"{COLORS['1'][0]}❌ GitHub CLI (gh) is not installed or not in PATH{RESET}")
                 print(f"{BOLD}Install from: https://cli.github.com/{RESET}")
@@ -54603,7 +54653,7 @@ def _download_experimental_from_web():
                         continue
 
                 print(f"{COLORS['6'][0]}Cloning experimental pythonOS using GitHub CLI...{RESET}")
-                result = subprocess.run(
+                result = _syn_subprocess_run(
                     ["gh", "repo", "clone", "suche101-spec/pythonOS", clone_dir],
                     capture_output=True, text=True
                 )
@@ -54620,7 +54670,7 @@ def _download_experimental_from_web():
         else:
             # Git HTTPS or SSH method
             try:
-                subprocess.run(["git", "--version"], capture_output=True, check=True)
+                _syn_subprocess_run(["git", "--version"], capture_output=True, check=True)
             except (subprocess.CalledProcessError, FileNotFoundError):
                 print(f"{COLORS['1'][0]}❌ Git is not installed or not in PATH{RESET}")
                 input(f"\n{BOLD}[ Press Enter to continue... ]{RESET}")
@@ -54635,7 +54685,7 @@ def _download_experimental_from_web():
                         continue
 
                 print(f"{COLORS['6'][0]}Cloning experimental pythonOS using {method_name}...{RESET}")
-                result = subprocess.run(
+                result = _syn_subprocess_run(
                     ["git", "clone", clone_url, clone_dir],
                     capture_output=True, text=True
                 )
@@ -54732,14 +54782,14 @@ def _update_from_github_subprocess():
     """Update from GitHub using subprocess (git command)."""
     try:
         # Check if git is available
-        subprocess.run(["git", "--version"], capture_output=True, check=True)
+        _syn_subprocess_run(["git", "--version"], capture_output=True, check=True)
     except (subprocess.CalledProcessError, FileNotFoundError):
         print(f"{COLORS['1'][0]}❌ Git is not installed or not in PATH{RESET}")
         return False
 
     try:
         # Check for uncommitted changes
-        result = subprocess.run(["git", "status", "--porcelain"],
+        result = _syn_subprocess_run(["git", "status", "--porcelain"],
                               capture_output=True, text=True)
 
         if result.stdout.strip():
@@ -54750,7 +54800,7 @@ def _update_from_github_subprocess():
                 return False
 
         print(f"{COLORS['6'][0]}Fetching updates from GitHub...{RESET}")
-        fetch_result = subprocess.run(["git", "fetch"],
+        fetch_result = _syn_subprocess_run(["git", "fetch"],
                                      capture_output=True, text=True)
 
         if fetch_result.returncode == 0:
@@ -54760,7 +54810,7 @@ def _update_from_github_subprocess():
             return False
 
         print(f"{COLORS['6'][0]}Pulling latest changes...{RESET}")
-        pull_result = subprocess.run(["git", "pull"],
+        pull_result = _syn_subprocess_run(["git", "pull"],
                                     capture_output=True, text=True)
 
         if pull_result.returncode == 0:
@@ -54781,7 +54831,7 @@ def _update_from_github_subprocess():
 def _clone_github_repo():
     """Clone the GitHub repository."""
     try:
-        subprocess.run(["git", "--version"], capture_output=True, check=True)
+        _syn_subprocess_run(["git", "--version"], capture_output=True, check=True)
     except (subprocess.CalledProcessError, FileNotFoundError):
         print(f"{COLORS['1'][0]}❌ Git is not installed{RESET}")
         return False
@@ -54798,7 +54848,7 @@ def _clone_github_repo():
                 return False
 
         print(f"{COLORS['6'][0]}Cloning repository...{RESET}")
-        result = subprocess.run(
+        result = _syn_subprocess_run(
             ["git", "clone", "https://github.com/pythoncatalyst/pythonOScmd.git", clone_dir],
             capture_output=True, text=True
         )
@@ -55779,20 +55829,20 @@ def play_audio_file(file_path):
     for player in players:
         try:
             # Check if player exists
-            result = os.system(f"which {player} > /dev/null 2>&1")
+            result = _syn_os_system(f"which {player} > /dev/null 2>&1")
             if result == 0:
                 player_found = True
                 print(f"🔊 Using player: {player}\n")
 
                 # Launch the player
                 if player == 'mpv':
-                    os.system(f"mpv --quiet '{file_path}'")
+                    _syn_os_system(f"mpv --quiet '{file_path}'")
                 elif player == 'ffplay':
-                    os.system(f"ffplay -nodisp -autoexit '{file_path}' 2>/dev/null")
+                    _syn_os_system(f"ffplay -nodisp -autoexit '{file_path}' 2>/dev/null")
                 elif player == 'play':
-                    os.system(f"play '{file_path}'")
+                    _syn_os_system(f"play '{file_path}'")
                 elif player == 'mplayer':
-                    os.system(f"mplayer '{file_path}'")
+                    _syn_os_system(f"mplayer '{file_path}'")
                 break
         except BaseException as _exc:
             _syn_log_quiet(_exc)
@@ -58093,7 +58143,7 @@ def _syn_screen_keys():
 def _syn_tool_version(cmd):
     import subprocess
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=40, stdin=subprocess.DEVNULL)
+        p = _syn_subprocess_run(cmd, capture_output=True, text=True, timeout=40, stdin=subprocess.DEVNULL)
         line = (p.stdout or p.stderr or "").strip().splitlines()
         return (p.returncode == 0), (line[0][:80] if line else f"exit {p.returncode}")
     except Exception as e:
@@ -59269,7 +59319,7 @@ def _syn_secret_tool(action, name, value=None):
     """Linux: the desktop keyring through secret-tool. The key goes in by stdin, never as an argument."""
     import subprocess
     cmd = ["secret-tool", action] + (["--label", f"pythonOScmd {name}"] if action == "store" else [])
-    r = subprocess.run(cmd + ["application", "pythonOScmd", "key", name], input=value, text=True,
+    r = _syn_subprocess_run(cmd + ["application", "pythonOScmd", "key", name], input=value, text=True,
                        capture_output=True, timeout=20)
     if r.returncode != 0:
         raise OSError("keyring not available")
@@ -61127,7 +61177,7 @@ _SYN_START = time.time()
 def _syn_run(cmd, timeout=60, env=None):
     """(exit code, text). A list of arguments, never a shell line, so odd file names are harmless."""
     try:
-        r = subprocess.run(cmd, capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL, env=env)
+        r = _syn_subprocess_run(cmd, capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL, env=env)
     except FileNotFoundError:
         return None, "not installed"
     except subprocess.TimeoutExpired:
@@ -61149,7 +61199,7 @@ def _syn_journal(args, days, may_ask=False):
 
     def read(c):
         try:
-            return subprocess.run(c, stdout=subprocess.PIPE, stderr=None if c[0] == "sudo" else subprocess.PIPE, timeout=120,
+            return _syn_subprocess_run(c, stdout=subprocess.PIPE, stderr=None if c[0] == "sudo" else subprocess.PIPE, timeout=120,
                                   env=dict(os.environ, LC_ALL="C"))
         except (OSError, subprocess.TimeoutExpired):
             return None
@@ -61284,7 +61334,7 @@ def _syn_signins(days=30, may_ask=True):
                 text = f.read()
         except PermissionError:
             if may_ask and shutil.which("sudo") and _syn_ask(f"{path} needs administrator rights. Read it with sudo? (y/N):").lower() == "y":
-                r = subprocess.run(["sudo", "cat", path], stdout=subprocess.PIPE)
+                r = _syn_subprocess_run(["sudo", "cat", path], stdout=subprocess.PIPE)
                 text = r.stdout.decode("utf-8", "replace") if r.returncode == 0 else None
             if text is None:
                 raise SynLogError(f"{path} can only be read by an administrator")
@@ -62537,7 +62587,7 @@ def _syn_query(argv):
     if not exe:
         return None
     try:
-        r = subprocess.run([exe] + argv[1:], capture_output=True, timeout=120,
+        r = _syn_subprocess_run([exe] + argv[1:], capture_output=True, timeout=120,
                            stdin=subprocess.DEVNULL)
         return r.returncode, r.stdout.decode("utf-8", "replace")
     except Exception as _exc:
