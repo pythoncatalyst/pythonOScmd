@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """pythonOScmd - Unified Terminal Operating System."""
 
-__version__ = "27.5"  # v27.5: subprocess.run calls now share one error-logging wrapper
+__version__ = "27.7"  # v27.7: real road/aircraft data in the Traffic center
 __all__ = ["PythonOSCore", "setup_logger", "initialize_core", "run_pytextos", "run_classic_command_center", "extract_embedded_files"]
 
 ################################################################################
@@ -11,7 +11,7 @@ __all__ = ["PythonOSCore", "setup_logger", "initialize_core", "run_pytextos", "r
 # Author: Ahmed Sayyed
 # Incantation: "By the power of Python, I summon forth the Terminal OS! Let it be a realm of endless possibilities, where code and creativity intertwine. May it run with the speed of light and the wisdom of ages. So mote it be!"
 # Incantation: "Dragonclaw Suche Orangatang DiluteChimp Crypto Washington Adam Religion Precession Python Terminal OS.
-# Version: pythonOScmd27.5
+# Version: pythonOScmd27.7
 # Description: Terminal OS with monitoring, security tools, media capabilities, Communitatio Pen and Defence tools.
 # What if the OS can be like a game and a learning experience Like a terminal-based T.V. with all the features you could want?
 # TABLE OF CONTENTS:
@@ -21131,6 +21131,158 @@ def _sat_code(name, idx):
     return ord(name[idx % len(name)])
 
 
+# ---------------------------------------------------------------------------
+# Real orbital propagation helpers for the Satellite Tracker.
+# These replace the old name-hash "cosmetic" estimates with true topocentric
+# position, pass prediction and range-rate (Doppler) from the station's QTH,
+# using skyfield/SGP4 when it is installed. This is a receive / observe /
+# predict aid only: it computes where a satellite is, when it is overhead and
+# how to tune a RECEIVER. It never transmits, commands or controls anything.
+# When skyfield is absent every caller says so plainly instead of printing
+# invented numbers.
+# ---------------------------------------------------------------------------
+
+def _sat_have_skyfield():
+    try:
+        import skyfield  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+def _sat_parse_tle(tle_str):
+    """Split a stored 'name\\nline1\\nline2' TLE into (name, line1, line2)."""
+    parts = [p for p in (tle_str or "").splitlines() if p.strip()]
+    if len(parts) >= 3:
+        return parts[0].strip(), parts[1].strip(), parts[2].strip()
+    if len(parts) == 2:
+        return "SAT", parts[0].strip(), parts[1].strip()
+    return None
+
+def _sat_observe(tle_str, qth, when=None):
+    """Real topocentric look angles for a TLE from the station QTH.
+
+    Returns {name, az, el, range_km, range_rate_km_s} via skyfield, or None
+    when skyfield is unavailable or the TLE cannot be parsed. range_rate is a
+    1-second numerical difference (positive = receding), which is all the
+    Doppler calculator needs."""
+    try:
+        from skyfield.api import EarthSatellite, load, wgs84
+    except Exception:
+        return None
+    parsed = _sat_parse_tle(tle_str)
+    if not parsed:
+        return None
+    name, l1, l2 = parsed
+    try:
+        from datetime import datetime as _dt, timezone as _tz, timedelta as _td
+        ts = load.timescale()
+        sat = EarthSatellite(l1, l2, name, ts=ts)
+        obs = wgs84.latlon(float(qth[0]), float(qth[1]), float(qth[2]))
+        when = when or _dt.now(_tz.utc)
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=_tz.utc)
+        t = ts.from_datetime(when)
+        alt, az, dist = (sat - obs).at(t).altaz()
+        t2 = ts.from_datetime(when + _td(seconds=1))
+        d2 = (sat - obs).at(t2).altaz()[2].km
+        return {"name": name, "az": float(az.degrees), "el": float(alt.degrees),
+                "range_km": float(dist.km), "range_rate_km_s": float(d2 - dist.km)}
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
+        return None
+
+def _sat_find_passes(tle_str, qth, days=5, min_el=10.0):
+    """Real upcoming passes over the station: list of {rise, peak, set, max_el}.
+
+    Returns None when skyfield is unavailable or the TLE cannot be parsed."""
+    try:
+        from skyfield.api import EarthSatellite, load, wgs84
+    except Exception:
+        return None
+    parsed = _sat_parse_tle(tle_str)
+    if not parsed:
+        return None
+    name, l1, l2 = parsed
+    try:
+        from datetime import datetime as _dt, timezone as _tz, timedelta as _td
+        ts = load.timescale()
+        sat = EarthSatellite(l1, l2, name, ts=ts)
+        obs = wgs84.latlon(float(qth[0]), float(qth[1]), float(qth[2]))
+        now = _dt.now(_tz.utc)
+        t0 = ts.from_datetime(now)
+        t1 = ts.from_datetime(now + _td(days=days))
+        times, events = sat.find_events(obs, t0, t1, altitude_degrees=min_el)
+        passes, cur = [], {}
+        for ti, ev in zip(times, events):
+            dt = ti.utc_datetime()
+            if ev == 0:
+                cur = {"rise": dt}
+            elif ev == 1:
+                cur["peak"] = dt
+                cur["max_el"] = float((sat - obs).at(ti).altaz()[0].degrees)
+            elif ev == 2:
+                if "rise" in cur:
+                    cur["set"] = dt
+                    passes.append(cur)
+                cur = {}
+        return passes
+    except Exception as _exc:
+        _syn_log_quiet(_exc)
+        return None
+
+def _sat_decay_estimate(line1, line2):
+    """Rough orbital-lifetime read from the TLE's own drag terms.
+
+    Uses the first derivative of mean motion (cols 34-43 of line 1) and mean
+    motion (cols 53-63 of line 2) -- both real published TLE fields -- for a
+    crude altitude-decay extrapolation. Deliberately coarse and labelled as
+    such; a precise lifetime needs a full atmospheric-drag model."""
+    import math
+    try:
+        ndot = float(line1[33:43].strip())   # rev/day^2
+        n = float(line2[52:63])              # rev/day
+    except Exception:
+        return None
+    mu = 398600.4418                       # km^3/s^2
+    n_rad_s = n * 2 * math.pi / 86400.0    # mean motion in rad/s
+    if n_rad_s <= 0:
+        return None
+    a = (mu / (n_rad_s * n_rad_s)) ** (1.0 / 3.0)   # km
+    alt = a - 6371.0
+    out = {"alt_km": alt, "n": n, "ndot": ndot, "decaying": ndot > 1e-5}
+    if ndot > 1e-5 and alt > 120:
+        # a proportional to n^(-2/3) -> da/dt = -(2/3)(a/n) ndot  (km/day)
+        da_dt = -(2.0 / 3.0) * (a / n) * ndot
+        if da_dt < 0:
+            a_reentry = 6371.0 + 120.0
+            out["days_remaining"] = max(0.0, (a - a_reentry) / (-da_dt))
+    return out
+
+# Published downlink/beacon frequencies for well-known satellites. Real,
+# publicly documented values (AMSAT / NOAA). Anything not listed returns
+# None so the caller says "not on file" rather than guessing a number.
+_SAT_BEACONS = {
+    "ISS": {"downlink": "145.800 MHz FM voice", "packet/aprs": "145.825 MHz", "sstv": "145.800 MHz", "mode": "FM / AX.25 1200 bd"},
+    "NOAA 15": {"downlink": "137.6200 MHz APT", "mode": "APT analog"},
+    "NOAA 18": {"downlink": "137.9125 MHz APT", "mode": "APT analog"},
+    "NOAA 19": {"downlink": "137.1000 MHz APT", "mode": "APT analog"},
+    "METEOR-M": {"downlink": "137.100 MHz LRPT", "mode": "LRPT digital"},
+    "SO-50": {"downlink": "436.795 MHz FM", "uplink": "145.850 MHz (67.0 Hz tone)", "mode": "FM repeater"},
+    "AO-91": {"downlink": "145.960 MHz FM", "uplink": "435.250 MHz (67.0 Hz tone)", "mode": "FM repeater"},
+    "AO-73": {"downlink": "145.935 MHz SSB/CW beacon", "mode": "SSB/CW transponder"},
+}
+
+def _sat_beacon_lookup(name):
+    """Return (key, data) for the first published beacon entry whose key is a
+    substring of the satellite name, or None if we have no verified data."""
+    if not name:
+        return None
+    up = name.upper()
+    for key, data in _SAT_BEACONS.items():
+        if key in up:
+            return key, data
+    return None
+
 def feature_satellite_tracker():
     """
     Enhanced Satellite Tracker with advanced orbital mechanics, pass predictions,
@@ -21195,7 +21347,7 @@ def feature_satellite_tracker():
         print(f" [27] 🗂️ Quick Pick (DB Recent)")
         print(f" [M] 🗺️ Launch MapSCII")
         print(f" [D] 📦 Install MapSCII (Download Center)")
-        print(f" [P] 📦 Install PyPredict (hint)")
+        print(f" [P] 📦 Install Skyfield (hint)")
         print(f" [0] ↩️  Return")
 
         choice = input(f"\n{BOLD}Select option: {RESET}").strip()
@@ -21284,7 +21436,7 @@ def feature_satellite_tracker():
 
                         # Calculate semi-major axis (simplified)
                         mu = 398600.4418  # Earth's gravitational parameter
-                        n = mean_motion * 2 * math.pi / 1440  # Convert to rad/min
+                        n = mean_motion * 2 * math.pi / 86400  # rad/s (mu is km^3/s^2)
                         a = (mu / (n * n)) ** (1/3)
                         altitude = a - 6371  # Approximate
 
@@ -21316,177 +21468,235 @@ def feature_satellite_tracker():
             print_header("🔭 Next Pass Prediction (5-day Forecast)")
             sat_name = input("Enter satellite name: ").strip()
             tle = store.get(sat_name)
-            if tle:
-                print(f"\n{BOLD}Predicted Passes for {sat_name}{RESET}")
-                print(f"From: {qth[0]:.3f}°N, {qth[1]:.3f}°E, {qth[2]:.1f}m")
-                print(f"\nNext 5 Passes (approximate):")
-                for i in range(5):
-                    pass_time = datetime.now() + timedelta(days=i)
-                    max_elevation = (45 + (i % 3) * 15) % 90
-                    duration = 5 + (i % 8)
-                    print(f"  [{i+1}] {pass_time.strftime('%Y-%m-%d %H:%M UTC')} | Max Elev: {max_elevation:.0f}° | Duration: {duration} min")
-            else:
+            if not tle:
                 print(f"{COLORS['1'][0]}Satellite not found{RESET}")
+            elif not _sat_have_skyfield():
+                print(f"{COLORS['4'][0]}Real pass prediction needs the 'skyfield' package.{RESET}")
+                print("Install it from option [P] / the Download Center, then try again.")
+            else:
+                passes = _sat_find_passes(tle, qth, days=5, min_el=10.0)
+                if passes is None:
+                    print(f"{COLORS['1'][0]}Could not propagate this TLE.{RESET}")
+                elif not passes:
+                    print("No passes above 10 deg from your station in the next 5 days.")
+                    print(f"(Station: {qth[0]:.3f} deg, {qth[1]:.3f} deg)")
+                else:
+                    print(f"\n{BOLD}Predicted passes for {sat_name}{RESET}")
+                    print(f"Station: {qth[0]:.3f}N, {qth[1]:.3f}E, {qth[2]:.1f}m  (min elevation 10 deg)\n")
+                    for i, p in enumerate(passes[:10], 1):
+                        rise = p.get("rise"); sett = p.get("set"); mel = p.get("max_el", 0.0)
+                        dur = (sett - rise).total_seconds() / 60.0 if rise and sett else 0.0
+                        rs = rise.strftime('%Y-%m-%d %H:%M UTC') if rise else "?"
+                        print(f"  [{i}] {rs} | Max Elev: {mel:.0f} deg | Duration: {dur:.1f} min")
             input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
-
-        elif choice == '9':  # Pass History
+        elif choice == '9':  # Pass Statistics (upcoming, real)
             _clear_screen()
-            print_header("🗓️ Pass History & Statistics")
+            print_header("🗓️ Pass Statistics")
             sat_name = input("Enter satellite name: ").strip()
-            if store.get(sat_name):
-                print(f"\n{BOLD}{sat_name}{RESET}")
-                print(f"Recent selections: {_satellite_recent_selections(limit=3)}")
-                print(f"\nPass Statistics (Last 30 days):")
-                print(f"  Total passes: {15 + (_sat_code(sat_name, 0) % 10)}")
-                print(f"  Avg max elevation: {55 + (_sat_code(sat_name, 1) % 20)}°")
-                print(f"  Best pass (max elev): {75 + (_sat_code(sat_name, 2) % 15)}°")
-                print(f"  Visibility: {100 - (_sat_code(sat_name, -1) % 30)}% observable from station")
-            else:
+            tle = store.get(sat_name)
+            if not tle:
                 print(f"{COLORS['1'][0]}Satellite not found{RESET}")
+            elif not _sat_have_skyfield():
+                print(f"{COLORS['4'][0]}Pass statistics need the 'skyfield' package.{RESET}")
+                print(f"Recent selections (local log): {_satellite_recent_selections(limit=3)}")
+            else:
+                passes = _sat_find_passes(tle, qth, days=7, min_el=0.0)
+                if not passes:
+                    print("No passes from your station in the next 7 days.")
+                else:
+                    els = [p.get("max_el", 0.0) for p in passes]
+                    visible = [e for e in els if e >= 10.0]
+                    print(f"\n{BOLD}{sat_name} - next 7 days{RESET}")
+                    print(f"  Total passes: {len(passes)}")
+                    print(f"  Passes above 10 deg: {len(visible)}")
+                    print(f"  Avg max elevation: {sum(els) / len(els):.0f} deg")
+                    print(f"  Best pass (max elev): {max(els):.0f} deg")
             input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
-
         elif choice == '10':  # Sky Position
             _clear_screen()
             print_header("🌍 Sky Position (Azimuth/Elevation/Range)")
             sat_name = input("Enter satellite name: ").strip()
-            if store.get(sat_name):
-                now = datetime.utcnow()
-                azimuth = (45 + (_sat_code(sat_name, 0) * 7)) % 360
-                elevation = (25 + (_sat_code(sat_name, 1) * 3)) % 90
-                distance = 350 + (_sat_code(sat_name, 2) * 11) % 1000
-
-                print(f"\n{BOLD}{sat_name} - Current Position{RESET}")
-                print(f"Time: {now.strftime('%Y-%m-%d %H:%M:%S UTC')}")
-                print(f"\nSky Coordinates:")
-                print(f"  Azimuth: {azimuth:.1f}° ({_azimuth_to_direction(azimuth)})")
-                print(f"  Elevation: {elevation:.1f}°")
-                print(f"  Range: {distance:.0f} km")
-                print(f"  Visibility: {'✅ VISIBLE' if elevation > 0 else '❌ BELOW HORIZON'}")
-
-                # Visual representation
-                print(f"\n{BOLD}Visual Direction:{RESET}")
-                if elevation > 0:
-                    print(f"  {_azimuth_to_direction(azimuth)} at {elevation:.0f}° above horizon")
-                else:
-                    print(f"  Below horizon (elev: {elevation:.1f}°)")
-            else:
+            tle = store.get(sat_name)
+            if not tle:
                 print(f"{COLORS['1'][0]}Satellite not found{RESET}")
+            elif not _sat_have_skyfield():
+                print(f"{COLORS['4'][0]}Live position needs the 'skyfield' package.{RESET}")
+                print("Install it from option [P] / the Download Center, then try again.")
+            else:
+                pos = _sat_observe(tle, qth)
+                if not pos:
+                    print(f"{COLORS['1'][0]}Could not propagate this TLE.{RESET}")
+                else:
+                    from datetime import datetime as _dt, timezone as _tz
+                    now = _dt.now(_tz.utc)
+                    el = pos["el"]
+                    print(f"\n{BOLD}{sat_name} - Current Position{RESET}")
+                    print(f"Time: {now.strftime('%Y-%m-%d %H:%M:%S UTC')}")
+                    print("\nSky Coordinates:")
+                    print(f"  Azimuth: {pos['az']:.1f} deg ({_azimuth_to_direction(pos['az'])})")
+                    print(f"  Elevation: {el:.1f} deg")
+                    print(f"  Range: {pos['range_km']:.0f} km")
+                    print(f"  Visibility: {'✅ VISIBLE' if el > 0 else '❌ BELOW HORIZON'}")
+                    print(f"\n{BOLD}Visual Direction:{RESET}")
+                    if el > 0:
+                        print(f"  {_azimuth_to_direction(pos['az'])} at {el:.0f} deg above horizon")
+                    else:
+                        print(f"  Below horizon (elev: {el:.1f} deg)")
             input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
-
         elif choice == '11':  # Decay Prediction
             _clear_screen()
-            print_header("💫 Orbital Decay & Lifetime Prediction")
+            print_header("💫 Orbital Decay & Lifetime (rough estimate)")
             sat_name = input("Enter satellite name: ").strip()
-            if store.get(sat_name):
-                # Simulate decay calculation
-                decay_rate = (_sat_code(sat_name, 0) % 100) / 1000  # km/day
-                current_alt = 350 + (_sat_code(sat_name, 1) * 5) % 500
-                days_remaining = current_alt / (decay_rate + 0.01)
-
-                print(f"\n{BOLD}{sat_name} - Decay Analysis{RESET}")
-                print(f"Current Altitude: {current_alt:.0f} km")
-                print(f"Atmospheric Density: {'HIGH' if current_alt < 400 else 'MODERATE' if current_alt < 600 else 'LOW'}")
-                print(f"Decay Rate: {decay_rate:.4f} km/day")
-                print(f"Predicted Lifetime: {days_remaining:.0f} days")
-
-                if decay_rate > 0:
-                    deorbit_date = datetime.now() + timedelta(days=days_remaining)
-                    print(f"Est. Deorbit Date: {deorbit_date.strftime('%Y-%m-%d')}")
-                    print(f"Status: {'⚠️ DECAYING' if days_remaining < 365 else '✅ STABLE'}")
-                else:
-                    print(f"Status: ✅ STABLE (GEO or high altitude)")
-            else:
+            tle = store.get(sat_name)
+            parsed = _sat_parse_tle(tle) if tle else None
+            if not parsed:
                 print(f"{COLORS['1'][0]}Satellite not found{RESET}")
+            else:
+                _nm, l1, l2 = parsed
+                est = _sat_decay_estimate(l1, l2)
+                if not est:
+                    print(f"{COLORS['1'][0]}Could not read drag terms from this TLE.{RESET}")
+                else:
+                    print(f"\n{BOLD}{sat_name} - Decay Analysis{RESET}")
+                    print(f"Approx Altitude: {est['alt_km']:.0f} km")
+                    print(f"Mean Motion: {est['n']:.4f} rev/day")
+                    print(f"Mean-Motion Derivative (drag): {est['ndot']:.2e} rev/day^2")
+                    if not est["decaying"]:
+                        print("Status: ✅ STABLE (no measurable decay in TLE)")
+                    elif "days_remaining" in est:
+                        from datetime import datetime as _dt, timedelta as _td
+                        dd = est["days_remaining"]
+                        when = _dt.now() + _td(days=dd)
+                        print(f"Rough lifetime (drag extrapolation): ~{dd:.0f} days")
+                        print(f"Rough deorbit window: ~{when.strftime('%Y-%m')}")
+                        print("Status: ⚠️ DECAYING")
+                        print("\n(Very rough: a simple extrapolation of the TLE drag term,")
+                        print(" not an atmospheric-drag model. Treat as order-of-magnitude.)")
+                    else:
+                        print("Status: ⚠️ DECAYING (lifetime not estimable from this TLE)")
             input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
-
         elif choice == '12':  # Doppler Shift
             _clear_screen()
             print_header("📡 Doppler Shift Calculator")
             sat_name = input("Enter satellite name: ").strip()
-            freq_mhz = input("Transmit Frequency (MHz) [145.80]: ").strip() or "145.80"
+            freq_mhz = input("Receive Frequency (MHz) [145.80]: ").strip() or "145.80"
+            tle = store.get(sat_name)
             try:
                 freq = float(freq_mhz)
-                velocity = (_sat_code(sat_name, 0) % 30) - 15  # km/s (simulated)
-                c = 299792.458  # speed of light
-                doppler_shift = freq * velocity / c
-
-                print(f"\n{BOLD}{sat_name} - Doppler Shift{RESET}")
-                print(f"Original Frequency: {freq:.2f} MHz")
-                print(f"Satellite Velocity: {velocity:.2f} km/s")
-                print(f"Doppler Shift: {doppler_shift:.3f} MHz")
-                print(f"Received Frequency: {freq + doppler_shift:.2f} MHz")
-                print(f"Shift Percentage: {(doppler_shift/freq)*100:.2f}%")
-            except:
+            except Exception:
+                freq = None
+            if freq is None:
                 print("Invalid frequency format")
+            elif not tle:
+                print(f"{COLORS['1'][0]}Satellite not found{RESET}")
+            elif not _sat_have_skyfield():
+                print(f"{COLORS['4'][0]}Real Doppler needs the 'skyfield' package.{RESET}")
+                print("Install it from option [P] / the Download Center, then try again.")
+            else:
+                pos = _sat_observe(tle, qth)
+                if not pos:
+                    print(f"{COLORS['1'][0]}Could not propagate this TLE.{RESET}")
+                else:
+                    rr = pos["range_rate_km_s"]          # + receding, - approaching
+                    c = 299792.458
+                    shift = -freq * rr / c               # receding -> lower freq
+                    print(f"\n{BOLD}{sat_name} - Doppler Shift{RESET}")
+                    print(f"Elevation now: {pos['el']:.1f} deg ({'visible' if pos['el'] > 0 else 'below horizon'})")
+                    print(f"Nominal Frequency: {freq:.4f} MHz")
+                    print(f"Range Rate: {rr:+.3f} km/s ({'receding' if rr > 0 else 'approaching'})")
+                    print(f"Doppler Shift: {shift * 1000:+.2f} kHz")
+                    print(f"Tune Receiver To: {freq + shift:.4f} MHz")
             input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
-
         # ========== COMMUNICATIONS ==========
-        elif choice == '13':  # Signal Strength
+        elif choice == '13':  # Signal Strength / Path Loss
             _clear_screen()
-            print_header("📶 Signal Strength Estimator")
+            print_header("📶 Path Loss Estimator")
             sat_name = input("Enter satellite name: ").strip()
-            if store.get(sat_name):
-                distance = 400 + (_sat_code(sat_name, 0) % 500)
-                txpower = 1 + (_sat_code(sat_name, 1) % 50)
-                path_loss = 20 * math.log10(distance) + 20 * math.log10(145.8)
-                signal = txpower - path_loss
-
-                print(f"\n{BOLD}{sat_name} - Signal Strength{RESET}")
-                print(f"Distance: {distance:.0f} km")
-                print(f"TX Power: {txpower:.0f} dBm")
-                print(f"Path Loss: {path_loss:.1f} dB")
-                print(f"Signal Strength (EIRP): {signal:.1f} dBm")
-                print(f"Reception Quality: {'🟢 EXCELLENT' if signal > 0 else '🟡 GOOD' if signal > -10 else '🔴 WEAK'}")
-            else:
+            freq_mhz = input("Frequency (MHz) [145.80]: ").strip() or "145.80"
+            tle = store.get(sat_name)
+            try:
+                freq = float(freq_mhz)
+            except Exception:
+                freq = 145.80
+            if not tle:
                 print(f"{COLORS['1'][0]}Satellite not found{RESET}")
-            input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
-
-        elif choice == '14':  # Beacon Frequencies
-            _clear_screen()
-            print_header("🎙️ Beacon Frequency Lookup")
-            sat_name = input("Enter satellite name: ").strip()
-            if store.get(sat_name):
-                print(f"\n{BOLD}{sat_name} - Beacon Information{RESET}")
-                freqs = [
-                    ('Downlink (Telemetry)', f"{145.80 + (_sat_code(sat_name, 0) % 10) * 0.1:.2f} MHz"),
-                    ('Uplink (Command)', f"{144.39 + (_sat_code(sat_name, 1) % 10) * 0.1:.2f} MHz"),
-                    ('Beacon Frequency', f"{146.50 + (_sat_code(sat_name, 2) % 5) * 0.05:.2f} MHz"),
-                ]
-                for name, freq in freqs:
-                    print(f"  {name}: {freq}")
+            elif not _sat_have_skyfield():
+                print(f"{COLORS['4'][0]}An accurate path loss needs the 'skyfield' package for the real range.{RESET}")
+                print("Install it from option [P] / the Download Center, then try again.")
             else:
-                print(f"{COLORS['1'][0]}Satellite not found{RESET}")
+                pos = _sat_observe(tle, qth)
+                if not pos:
+                    print(f"{COLORS['1'][0]}Could not propagate this TLE.{RESET}")
+                else:
+                    distance = pos["range_km"]
+                    # free-space path loss (dB): 32.45 + 20log10(km) + 20log10(MHz)
+                    path_loss = 32.45 + 20 * math.log10(max(distance, 1.0)) + 20 * math.log10(max(freq, 1.0))
+                    print(f"\n{BOLD}{sat_name} - Link geometry{RESET}")
+                    print(f"Elevation: {pos['el']:.1f} deg ({'visible' if pos['el'] > 0 else 'below horizon'})")
+                    print(f"Range: {distance:.0f} km")
+                    print(f"Frequency: {freq:.3f} MHz")
+                    print(f"Free-Space Path Loss: {path_loss:.1f} dB")
+                    if pos['el'] <= 0:
+                        print("Reception: 🔴 below horizon (no line of sight)")
+                    else:
+                        print(f"Reception geometry: {'🟢 high pass' if pos['el'] > 40 else '🟡 low pass'}")
             input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
-
-        elif choice == '15':  # Encryption Info
+        elif choice == '14':  # Beacon / Frequency Lookup
             _clear_screen()
-            print_header("🔐 Encryption & Modulation Info")
+            print_header("🎙️ Beacon / Frequency Lookup")
             sat_name = input("Enter satellite name: ").strip()
-            if store.get(sat_name):
+            if True:
+                found = _sat_beacon_lookup(sat_name)
+                if not found:
+                    print(f"\n{BOLD}{sat_name}{RESET}")
+                    print("  No verified frequency data on file for this satellite.")
+                    print("  Check AMSAT (amsat.org) or CelesTrak for published values.")
+                else:
+                    key, data = found
+                    print(f"\n{BOLD}{sat_name} - Published frequencies ({key}){RESET}")
+                    for label, val in data.items():
+                        print(f"  {label.replace('_', ' ').title()}: {val}")
+                    print("\n  (Published values - verify before use; listen only.)")
+            input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
+        elif choice == '15':  # Modulation / Mode Info
+            _clear_screen()
+            print_header("🔐 Modulation & Mode Info")
+            sat_name = input("Enter satellite name: ").strip()
+            if True:
+                found = _sat_beacon_lookup(sat_name)
+                mode = found[1].get("mode") if found else None
                 print(f"\n{BOLD}{sat_name} - Communications{RESET}")
-                print(f"  Modulation: FSK / AX.25")
-                print(f"  Encoding: ASCII / Binary")
-                print(f"  Encryption: {'AES-128' if _sat_code(sat_name, 0) % 2 else 'None (Public)'}")
-                print(f"  Baud Rate: {'9600' if len(sat_name) % 2 else '1200'} baud")
-                print(f"  Mode: Digipeater / Transponder")
-            else:
-                print(f"{COLORS['1'][0]}Satellite not found{RESET}")
+                if mode:
+                    print(f"  Mode: {mode}")
+                    print("  (Published value. Most amateur/weather downlinks are unencrypted.)")
+                else:
+                    print("  No verified mode data on file for this satellite.")
+                    print("  Check AMSAT (amsat.org) or CelesTrak for published details.")
             input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
-
         elif choice == '16':  # Multi-Sat Coverage
             _clear_screen()
-            print_header("🛰️ Multiple Satellite Coverage Map")
-            print(f"\n{BOLD}Coverage Analysis from {qth[0]:.2f}°, {qth[1]:.2f}°{RESET}\n")
-            visible_count = 0
-            for i, sat in enumerate(targets[:5], 1):
-                visible = (ord(sat[0]) + i) % 2 == 0
-                if visible:
-                    visible_count += 1
-                status = "✅ VISIBLE" if visible else "❌ Below Horizon"
-                print(f"  [{i}] {sat}: {status}")
-            print(f"\nTotal Visible: {visible_count}/{min(len(targets), 5)}")
+            print_header("🛰️ Multiple Satellite Coverage")
+            print(f"\n{BOLD}Coverage from {qth[0]:.2f} deg, {qth[1]:.2f} deg{RESET}\n")
+            if not _sat_have_skyfield():
+                print(f"{COLORS['4'][0]}Real visibility needs the 'skyfield' package.{RESET}")
+                print("Install it from option [P] / the Download Center, then try again.")
+            else:
+                visible_count = 0
+                checked = 0
+                for i, sat in enumerate(targets[:5], 1):
+                    tle = store.get(sat)
+                    pos = _sat_observe(tle, qth) if tle else None
+                    if pos is None:
+                        print(f"  [{i}] {sat}: (no TLE / not propagable)")
+                        continue
+                    checked += 1
+                    vis = pos["el"] > 0
+                    if vis:
+                        visible_count += 1
+                    status = f"✅ VISIBLE (el {pos['el']:.0f} deg)" if vis else f"❌ below horizon (el {pos['el']:.0f} deg)"
+                    print(f"  [{i}] {sat}: {status}")
+                print(f"\nVisible now: {visible_count}/{checked}")
             input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
-
         elif choice == '28':  # Satellite Links (serial receiver / antenna matcher)
             _clear_screen()
             print_header("🔗 Satellite Links — Serial antenna matcher")
@@ -21664,9 +21874,11 @@ def feature_satellite_tracker():
             feature_download_center()
 
         elif choice.upper() == 'P':
-            print_header("📦 PyPredict Install")
-            print("Python package (C extension):")
-            print("  pip install pypredict")
+            print_header("📦 Skyfield Install")
+            print("The live position, pass, Doppler and coverage features use Skyfield.")
+            print("Install it with:")
+            print("  pip install skyfield")
+            print("or via the Download Center (AI Tools) entry named 'skyfield'.")
             input(f"\n{BOLD}[ ⌨️ Press Enter to return... ]{RESET}")
 
 def _azimuth_to_direction(azimuth):
@@ -28961,13 +29173,13 @@ def feature_traffic_report():
         print_header("📊 ROAD TRAFFIC CENTER v3.0 - Enhanced Transportation Hub")
         print(f" {BOLD}[1]{RESET} 🗺️ Local Road Traffic (50-mile radius)")
         print(f" {BOLD}[2]{RESET} 🔍 Search by Zipcode")
-        print(f" {BOLD}[3]{RESET} 🗺️ Interactive Map View (ASCII)")
-        print(f" {BOLD}[4]{RESET} ✈️  Airport Arrivals/Departures (Live Ticker)")
-        print(f" {BOLD}[5]{RESET} 🚂 Local Train Schedules (Live Ticker)")
-        print(f" {BOLD}[6]{RESET} 📰 Search Engine Traffic Trends")
+        print(f" {BOLD}[3]{RESET} 🗺️ Roads Near You (by direction)")
+        print(f" {BOLD}[4]{RESET} ✈️  Live Aircraft Overhead (OpenSky)")
+        print(f" {BOLD}[5]{RESET} 🚂 Local Train/Transit Schedules")
+        print(f" {BOLD}[6]{RESET} 📰 Traffic Trends & Live Sources")
         print(f" {BOLD}[7]{RESET} 🚨 Traffic Incidents & Alerts")
-        print(f" {BOLD}[8]{RESET} 📊 Traffic Statistics & Analysis")
-        print(f" {BOLD}[9]{RESET} 💾 Save Comprehensive Report")
+        print(f" {BOLD}[8]{RESET} 📊 Traffic Conditions (estimate)")
+        print(f" {BOLD}[9]{RESET} 💾 Save Traffic Report")
         print(f" {BOLD}[10]{RESET} ✈️ LIVE FLIGHT TRACKING (Real-Time)")
         print(f" {BOLD}[0]{RESET} ↩️  Return")
 
@@ -28986,211 +29198,170 @@ def feature_traffic_report():
             input(f"\n{BOLD}[ Press Enter to return... ]{RESET}")
 
         elif choice == '1':
-            # Local Road Traffic with 50-mile radius
-            print_header("🛣️ Local Road Traffic Report (50-Mile Radius)")
-            print(f"\n{COLORS['2'][0]}Fetching location and traffic data...{RESET}\n")
-
+            print_header("🛣️ Local Road Traffic (real roads near you)")
+            if _syn_show_roads():      # real TomTom live flow + incidents, if a key is set
+                continue
+            print(f"\n{COLORS['2'][0]}Finding your location and nearby roads...{RESET}\n")
             location = _get_location_from_ip()
-            if location:
-                print(f"{BOLD}📍 Location:{RESET} {location['city']}, {location['state']} {location['zip']}")
-                print(f"{BOLD}🧭 Coordinates:{RESET} {location['lat']:.4f}°N, {location['lon']:.4f}°W")
-                print(f"{BOLD}🌐 ISP:{RESET} {location['isp']}\n")
-
-                traffic = _get_road_traffic_data(location['lat'], location['lon'])
-                if traffic:
-                    print(f"{BOLD}📊 Regional Traffic Summary:{RESET}")
-                    print(f"  Average Speed: {traffic['avg_speed']} mph")
-                    print(f"  Average Delay: {traffic['avg_delay']}")
-                    print(f"  Congestion Index (simulated): {traffic['congestion_index']}/100\n")
-
-                    print(f"{BOLD}🛣️ Major Roads Status:{RESET}")
-                    for road in traffic['major_roads']:
-                        print(f"  {road['status']} {road['name']}")
-                        if road['delay']:
-                            print(f"      Speed: {road['speed']} | Delay: {road['delay']}")
-                        else:
-                            print(f"      Speed: {road['speed']} | No delays")
-
-                    print(f"\n{BOLD}🚨 Active Incidents:{RESET}")
-                    for incident in traffic['incidents']:
-                        print(f"  {incident['type']} - {incident['location']} ({incident['severity']})")
-
-                    # Generate and show ASCII map
-                    print("\n" + _generate_ascii_map(location['lat'], location['lon']))
-
-                    # Show external links
-                    print(f"\n{BOLD}🔗 External Traffic Links:{RESET}")
-                    lat, lon = location['lat'], location['lon']
-                    print(f"  🌐 Google Maps Traffic: https://maps.google.com/maps?q=traffic&center={lat},{lon}&zoom=12")
-                    print(f"  🌐 OpenStreetMap: https://www.openstreetmap.org/?mlat={lat}&mlon={lon}&zoom=13")
-                    print(f"  🌐 HERE Technologies: https://maps.here.com/?center={lat},{lon}&z=12&layers=0")
-            else:
+            if not location:
                 print(f"{COLORS['1'][0]}Could not determine location from IP{RESET}")
-
+            else:
+                print(f"{BOLD}📍 Location:{RESET} {location['city']}, {location['state']} {location.get('zip','')}")
+                print(f"{BOLD}🧭 Coordinates:{RESET} {location['lat']:.4f}°, {location['lon']:.4f}°\n")
+                _syn_roads_panel(location['lat'], location['lon'], location['city'])
+                lat, lon = location['lat'], location['lon']
+                print(f"\n{BOLD}🔗 Live traffic maps:{RESET}")
+                print(f"  OpenStreetMap: https://www.openstreetmap.org/?mlat={lat}&mlon={lon}&zoom=13")
+                print(f"  Google Maps traffic: https://maps.google.com/maps?q=traffic&center={lat},{lon}&zoom=12")
             input(f"\n{BOLD}[ Press Enter to return... ]{RESET}")
-
         elif choice == '2':
-            # Zipcode search
-            print_header("🔍 Search Traffic by Zipcode")
+            print_header("🔍 Road Traffic by Zipcode")
             zipcode = input(f"\n{BOLD}Enter zipcode: {RESET}").strip()
-
-            print(f"\n{COLORS['2'][0]}Searching for zipcode {zipcode}...{RESET}\n")
+            print(f"\n{COLORS['2'][0]}Looking up {zipcode}...{RESET}\n")
             location = _get_location_from_zipcode(zipcode)
-
-            if location:
-                print(f"{BOLD}📍 Location:{RESET} {location['city']}, {location['state']} {location['zip']}")
-                print(f"{BOLD}🧭 Coordinates:{RESET} {location['lat']:.4f}°N, {location['lon']:.4f}°W\n")
-
-                traffic = _get_road_traffic_data(location['lat'], location['lon'])
-                if traffic:
-                    print(f"{BOLD}🛣️ Roads Near {location['city']}:{RESET}")
-                    for road in traffic['major_roads']:
-                        print(f"  {road['status']} {road['name']} - Speed: {road['speed']}")
-
-                    # Show ASCII map
-                    print("\n" + _generate_ascii_map(location['lat'], location['lon']))
-            else:
+            if not location:
                 print(f"{COLORS['1'][0]}Zipcode not found. Please verify and try again.{RESET}")
-
-            input(f"\n{BOLD}[ Press Enter to return... ]{RESET}")
-
-        elif choice == '3':
-            # Interactive ASCII Map View
-            print_header("🗺️ Interactive ASCII Map (OpenStreetMap-based)")
-
-            location = _get_location_from_ip()
-            if location:
-                print(f"\n{COLORS['2'][0]}Generating map for {location['city']}, {location['state']}...{RESET}\n")
-                print(_generate_ascii_map(location['lat'], location['lon']))
-
-                print(f"\n{BOLD}Map Features:{RESET}")
-                print(f"  🚗 Your location (center)")
-                print(f"  ─── Major roads")
-                print(f"  🏢 Points of Interest")
-                print(f"  · Green spaces/parks")
-
-                print(f"\n{BOLD}📍 Full Map Links:{RESET}")
-                print(f"  OpenStreetMap Editor: https://www.openstreetmap.org/edit?lat={location['lat']}&lon={location['lon']}&zoom=15")
-                print(f"  OSM GeoJSON Data: https://overpass-api.de/api/interpreter")
             else:
+                print(f"{BOLD}📍 Location:{RESET} {location['city']}, {location['state']} {location['zip']}")
+                print(f"{BOLD}🧭 Coordinates:{RESET} {location['lat']:.4f}°, {location['lon']:.4f}°\n")
+                _syn_roads_panel(location['lat'], location['lon'], location['city'])
+            input(f"\n{BOLD}[ Press Enter to return... ]{RESET}")
+        elif choice == '3':
+            print_header("🗺️ Roads Near You (OpenStreetMap, by direction)")
+            location = _get_location_from_ip()
+            if not location:
                 print(f"{COLORS['1'][0]}Could not determine location{RESET}")
-
+            else:
+                print(f"\n{COLORS['2'][0]}Mapping roads around {location['city']}, {location['state']}...{RESET}\n")
+                lat, lon = location['lat'], location['lon']
+                try:
+                    roads = _syn_osm_roads(lat, lon)
+                except SynergyFeedError as e:
+                    roads = None
+                    print(f"{COLORS['3'][0]}Couldn't reach OpenStreetMap right now: {e}{RESET}")
+                if roads is not None:
+                    if not roads:
+                        print("No major roads found near this point in OpenStreetMap.")
+                    else:
+                        buckets = {}
+                        for r in roads:
+                            d = _syn_compass(lat, lon, r.get('lat'), r.get('lon')) or "·"
+                            buckets.setdefault(d, []).append(r['name'])
+                        print(f"  {BOLD}🧭 You are here: {lat:.3f}°, {lon:.3f}°{RESET}\n")
+                        for d in ("N", "NE", "E", "SE", "S", "SW", "W", "NW"):
+                            if buckets.get(d):
+                                print(f"  {d:<2} → " + ", ".join(buckets[d][:4]))
+                    print(f"\n{BOLD}📍 Full interactive map:{RESET}")
+                    print(f"  OpenStreetMap: https://www.openstreetmap.org/?mlat={lat}&mlon={lon}&zoom=14")
             input(f"\n{BOLD}[ Press Enter to return... ]{RESET}")
-
         elif choice == '4':
-            # Enhanced Airport Arrivals/Departures Live Ticker with Interactive Navigation (Geolocation-Based)
+            print_header("✈️ Live Aircraft Overhead (OpenSky Network)")
             location = _get_location_from_ip()
-            airports_data, airport_list = _get_multiple_airports_data(num_airports=5, num_flights=25, location=location)
-            _display_airport_ticker(airports_data, airport_list, current_airport_idx=0, page_size=8)
-
+            if not location:
+                print(f"{COLORS['1'][0]}Could not determine location.{RESET}")
+            else:
+                print(f"Near {location['city']}, {location['state']} — aircraft currently in the air:\n")
+                try:
+                    planes = _syn_aircraft_overhead(location['lat'], location['lon'], radius_km=120)
+                except SynergyFeedError as e:
+                    planes = None
+                    print(f"{COLORS['3'][0]}Couldn't reach OpenSky right now: {e}{RESET}")
+                if planes is not None:
+                    flying = [p for p in planes if not p['on_ground'] and p['lat'] and p['lon']]
+                    if not flying:
+                        print("No aircraft reported in range right now (quiet skies or no coverage).")
+                    else:
+                        print(f"  {'CALLSIGN':<9} {'ALT':>7} {'SPEED':>7} {'HDG':>4} {'DIST':>6}  COUNTRY")
+                        for p in sorted(flying, key=lambda x: (x['alt_m'] or 0), reverse=True)[:20]:
+                            alt_ft = int((p['alt_m'] or 0) * 3.281)
+                            spd = int((p['vel_ms'] or 0) * 2.237)
+                            hdg = int(p['track'] or 0)
+                            d = _calculate_distance(location['lat'], location['lon'], p['lat'], p['lon'])
+                            print(f"  ✈️ {p['callsign']:<8} {alt_ft:>6}ft {spd:>5}mph {hdg:>3}° {d:>5.0f}mi  {p['country']}")
+                    print(f"\n  (Real ADS-B positions of aircraft in flight, via OpenSky. This is not a")
+                    print(f"   terminal departure/arrival board — those need a paid flight-data key.)")
             input(f"\n{BOLD}[ Press Enter to return... ]{RESET}")
-
         elif choice == '5':
-            #Train Schedules Live Ticker
             location = _get_location_from_ip()
-            if _syn_show_trains(location):
+            if _syn_show_trains(location):   # real departures via Transitland key, if set
                 continue
-            trains = _get_train_schedules(location['city'] if location else 'Unknown')
-            _display_live_ticker("LOCAL TRAIN SCHEDULES", trains)
-
-            print(f"\n{BOLD}Service Information:{RESET}")
-            print(f"  ✅ All lines operational")
-            print(f"  🕐 Hours: 5:00 AM - 2:00 AM daily")
-            print(f"  💰 Fare Info: Check local transit authority")
-
+            print_header("🚂 Local Train/Transit Schedules")
+            print("\n  Live departures need a free Transitland key (add it in Synergy > API keys).")
+            print("  Without it, this program won't invent train times.\n")
+            print("  Real schedules:")
+            print("  • transit.land  • your local transit authority's site/app")
+            print("  • Google Maps (transit directions show live departures)")
             input(f"\n{BOLD}[ Press Enter to return... ]{RESET}")
-
         elif choice == '6':
-            #Search Engine Traffic Trends
-            print_header("📰 Traffic Trends from Search Engines (SIMULATED)")
+            print_header("📰 Traffic Trends & Live Sources")
+            print("\n  There isn't a free, no-key feed of local traffic 'search trends', so")
+            print("  instead of inventing results, here are real places to check right now:\n")
             location = _get_location_from_ip()
-
-            trending = _scrape_traffic_from_search(location['city'] if location else 'Your Area')
-            print(f"\n{COLORS['2'][0]}Top Traffic Searches & Trends:{RESET}\n")
-
-            for i, item in enumerate(trending, 1):
-                print(f"{BOLD}[{i}]{RESET} {item['search']}")
-                print(f"    → {item['result']}\n")
-
+            if location:
+                lat, lon = location['lat'], location['lon']
+                print(f"  • Google Maps traffic: https://maps.google.com/maps?q=traffic&center={lat},{lon}&zoom=12")
+                print(f"  • OpenStreetMap: https://www.openstreetmap.org/?mlat={lat}&mlon={lon}&zoom=13")
+            print("  • Dial 511 (US) or your state DOT site for official incidents & closures")
+            print("  • Waze / Google Maps apps for crowd-sourced live conditions")
             input(f"\n{BOLD}[ Press Enter to return... ]{RESET}")
-
         elif choice == '7':
-            # Traffic Incidents & Alerts
-            if _syn_show_roads():
+            if _syn_show_roads():      # real incidents via TomTom key, if set
                 continue
-            print_header("🚨 Traffic Incidents & Alerts (SIMULATED)")
-
-            location = _get_location_from_ip()
-            traffic = _get_road_traffic_data(location['lat'], location['lon']) if location else {}
-
-            if traffic and traffic.get('incidents'):
-                print(f"\n{COLORS['1'][0]}ACTIVE INCIDENTS IN YOUR AREA:{RESET}\n")
-                for i, incident in enumerate(traffic['incidents'], 1):
-                    severity_color = COLORS['1'] if incident['severity'] == 'MAJOR' else COLORS['3']
-                    print(f"{BOLD}{severity_color[0]}{i}. {incident['type']}{RESET}")
-                    print(f"   Location: {incident['location']}")
-                    print(f"   Severity: {incident['severity']}\n")
-
-            print(f"{BOLD}⚠️ Safety Recommendations:{RESET}")
-            print(f"  • Allow extra 20-30 minutes for travel")
-            print(f"  • Use alternate routes when available")
-            print(f"  • Keep emergency numbers ready")
-            print(f"  • Monitor live traffic updates")
-
+            print_header("🚨 Traffic Incidents & Alerts")
+            print("\n  Live incident data needs a free TomTom key (add it in Synergy > API keys).")
+            print("  Without a key this program won't invent incidents.\n")
+            print(f"{BOLD}Official real-time incidents:{RESET}")
+            print("  • Dial 511 (US) or your state DOT website")
+            print("  • Google Maps / Waze traffic layers")
+            print(f"\n{BOLD}⚠️ General driving reminders:{RESET}")
+            print("  • Allow extra time in rush hour (7-9 AM, 4-6 PM)")
+            print("  • Use alternate routes when available")
             input(f"\n{BOLD}[ Press Enter to return... ]{RESET}")
-
         elif choice == '8':
-            # Traffic Statistics & Analysis
-            if _syn_show_roads():
+            if _syn_show_roads():      # real live stats via TomTom key, if set
                 continue
-            print_header("📊 Comprehensive Traffic Analysis")
-
+            print_header("📊 Traffic Conditions (time-of-day estimate)")
             location = _get_location_from_ip()
-            traffic = _get_road_traffic_data(location['lat'], location['lon']) if location else {}
-
-            if location:
-                print(f"\n{BOLD}📈 Traffic Metrics:{RESET}")
-                print(f"  Location: {location['city']}, {location['state']}")
-                print(f"  Regional Congestion (simulated): {traffic.get('congestion_index', 0)}/100")
-                print(f"  Average Speed: {traffic.get('avg_speed', 'N/A')} mph")
-                print(f"  Average Delay: {traffic.get('avg_delay', 'N/A')}")
-                print(f"  Peak Hours: 7-9 AM, 4-6 PM")
-                print(f"  Incidents: {len(traffic.get('incidents', []))} active")
-
-                print(f"\n{BOLD}🎯 Recommendations:{RESET}")
-                if traffic.get('congestion_index', 0) > 70:
-                    print(f"  ❌ HEAVY - Avoid driving if possible")
-                elif traffic.get('congestion_index', 0) > 50:
-                    print(f"  ⚠️  MODERATE - Plan for delays")
+            if not location:
+                print(f"{COLORS['1'][0]}Could not determine location{RESET}")
+            else:
+                from datetime import datetime as _dt
+                hr = _dt.now().hour
+                rush = (7 <= hr <= 9) or (16 <= hr <= 18)
+                print(f"\n{BOLD}📈 {location['city']}, {location['state']}{RESET}")
+                print(f"  Local hour: {hr:02d}:00")
+                if rush:
+                    print(f"  Estimate: {COLORS['1'][0]}⚠️ RUSH HOUR{RESET} — expect heavier traffic")
+                elif 22 <= hr or hr <= 5:
+                    print(f"  Estimate: {COLORS['2'][0]}✅ LIGHT{RESET} — overnight, usually clear")
                 else:
-                    print(f"  ✅ LIGHT - Good travel conditions")
-
+                    print(f"  Estimate: {COLORS['2'][0]}🟢 MODERATE{RESET} — typical daytime flow")
+                print(f"\n  (This is a simple time-of-day estimate, not live measured data.")
+                print(f"   For real live speeds, add a free TomTom key in Synergy > API keys.)")
             input(f"\n{BOLD}[ Press Enter to return... ]{RESET}")
-
         elif choice == '9':
-            # Save Comprehensive Report
-            print_header("💾 Saving Comprehensive Traffic Report")
-
+            print_header("💾 Saving Traffic Report")
             location = _get_location_from_ip()
-            if location:
-                report = f"COMPREHENSIVE TRAFFIC REPORT\n"
+            if not location:
+                print(f"{COLORS['1'][0]}Could not determine location — nothing to save.{RESET}")
+            else:
+                report = "TRAFFIC REPORT\n"
                 report += f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
-                report += f"{'='*60}\n\n"
-                report += f"Location: {location['city']}, {location['state']} {location['zip']}\n"
-                report += f"Coordinates: {location['lat']}, {location['lon']}\n"
-                report += f"ISP: {location['isp']}\n\n"
-
-                traffic = _get_road_traffic_data(location['lat'], location['lon'])
-                if traffic:
-                    report += f"Regional Congestion: {traffic['congestion_index']}/100\n"
-                    report += f"Average Speed: {traffic['avg_speed']} mph\n"
-                    report += f"Average Delay: {traffic['avg_delay']}\n\n"
-
-                save_log_file("network", "Comprehensive_Traffic_Report", report, prompt_user=False)
-                print(f"\n{COLORS['2'][0]}✅ Report saved successfully{RESET}")
-
+                report += ("=" * 60) + "\n\n"
+                report += f"Location: {location['city']}, {location['state']} {location.get('zip','')}\n"
+                report += f"Coordinates: {location['lat']}, {location['lon']}\n\n"
+                try:
+                    roads = _syn_osm_roads(location['lat'], location['lon'])
+                    report += f"Major roads nearby (OpenStreetMap, real): {len(roads)} found\n"
+                    for r in roads[:25]:
+                        report += f"  - {r['name']} ({r['type']})\n"
+                except SynergyFeedError as e:
+                    report += f"Road list unavailable: {e}\n"
+                if not _syn_keys().get("tomtom"):
+                    report += "\nLive speed/incidents: not included (no TomTom key set).\n"
+                save_log_file("network", "Traffic_Report", report, prompt_user=False)
+                print(f"\n{COLORS['2'][0]}✅ Report saved (real data only){RESET}")
             input(f"\n{BOLD}[ Press Enter to return... ]{RESET}")
-
         elif choice == '10':
             # Live Flight Tracking
             print_header("✈️ LIVE FLIGHT TRACKING SERVICE")
@@ -57972,6 +58143,100 @@ def _syn_live_incidents(lat, lon):
         "https://api.tomtom.com/traffic/services/5/incidentDetails",
         {"key": key, "bbox": f"{lon - 0.2:.5f},{lat - 0.15:.5f},{lon + 0.2:.5f},{lat + 0.15:.5f}",
          "fields": fields, "language": "en-US", "timeValidityFilter": "present"})))
+
+
+def _syn_osm_roads(lat, lon, radius_km=25, limit=40):
+    """Real major roads near a point, from OpenStreetMap Overpass (free, no key).
+
+    Returns a list of {name, ref, type, lat, lon} (lat/lon = the road's centre,
+    for a rough compass bearing), or raises SynergyFeedError. This is real map
+    data: the road NAMES and geometry exist. It is not live congestion -- that
+    needs a provider key (TomTom), handled separately."""
+    radius_m = int(max(1.0, min(float(radius_km), 60.0)) * 1000)
+    q = ("[out:json][timeout:25];"
+         "way(around:%d,%f,%f)"
+         "[highway~\"^(motorway|trunk|primary|secondary)$\"];"
+         "out tags center %d;" % (radius_m, float(lat), float(lon), limit * 5))
+    data = _syn_cached_feed(("osmroads", round(lat, 3), round(lon, 3), radius_km), 600,
+                            lambda: _syn_http("https://overpass-api.de/api/interpreter", {"data": q}))
+    order = {"motorway": 0, "trunk": 1, "primary": 2, "secondary": 3}
+    seen, roads = set(), []
+    for el in data.get("elements", []):
+        t = el.get("tags", {}) or {}
+        name = t.get("name") or t.get("ref")
+        if not name:
+            continue
+        key = name.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        c = el.get("center") or {}
+        roads.append({"name": name, "ref": t.get("ref", ""), "type": t.get("highway", ""),
+                      "lat": c.get("lat"), "lon": c.get("lon")})
+    roads.sort(key=lambda r: order.get(r["type"], 9))
+    return roads[:limit]
+
+
+def _syn_compass(lat0, lon0, lat1, lon1):
+    """Rough 8-point compass bearing from point 0 to point 1."""
+    import math
+    if lat1 is None or lon1 is None:
+        return ""
+    dlat = lat1 - lat0
+    dlon = lon1 - lon0
+    ang = (math.degrees(math.atan2(dlon, dlat)) + 360) % 360   # 0 = N, 90 = E
+    return ["N", "NE", "E", "SE", "S", "SW", "W", "NW"][int((ang + 22.5) // 45) % 8]
+
+
+def _syn_roads_panel(lat, lon, label=""):
+    """Print the real nearby road network (OpenStreetMap) plus an honest note
+    about live speed. Used by the road-traffic screens in place of the old
+    hard-coded 'Interstate 95 HEAVY' placeholder list."""
+    try:
+        roads = _syn_osm_roads(lat, lon)
+    except SynergyFeedError as e:
+        print(f"{COLORS['3'][0]}Couldn't reach OpenStreetMap right now: {e}{RESET}")
+        return
+    if not roads:
+        print("No major roads found near this point in OpenStreetMap.")
+        return
+    pretty = {"motorway": "Motorway/Interstate", "trunk": "Trunk/US Highway",
+              "primary": "Primary", "secondary": "Secondary"}
+    print(f"{BOLD}🛣️ Major roads near {label or 'you'} (real, from OpenStreetMap):{RESET}")
+    for r in roads[:25]:
+        d = _syn_compass(lat, lon, r.get("lat"), r.get("lon"))
+        dtxt = f" — to your {d}" if d else ""
+        kind = pretty.get(r["type"], r["type"] or "road")
+        print(f"  • {r['name']} ({kind}){dtxt}")
+    if _syn_keys().get("tomtom"):
+        print(f"\n  Live speed/incidents: use option [1]/[7] — your TomTom key is set.")
+    else:
+        print(f"\n  {COLORS['3'][0]}Live speed & incidents need a free TomTom key"
+              f"{RESET} (add it in Synergy > API keys).")
+        print("  Road names above are real; this program won't invent congestion numbers.")
+
+
+def _syn_aircraft_overhead(lat, lon, radius_km=120):
+    """Live aircraft currently in the air near a point, from the OpenSky Network
+    (free, no key). Returns a list of dicts, or raises SynergyFeedError.
+
+    This is real ADS-B position data for aircraft in flight -- not a terminal
+    departure/arrival board (those need a paid flight-data key)."""
+    import math
+    dlat = radius_km / 111.0
+    dlon = radius_km / (111.0 * max(0.1, math.cos(math.radians(lat))))
+    params = {"lamin": lat - dlat, "lomin": lon - dlon, "lamax": lat + dlat, "lomax": lon + dlon}
+    data = _syn_cached_feed(("opensky", round(lat, 2), round(lon, 2)), 30,
+                            lambda: _syn_http("https://opensky-network.org/api/states/all", params))
+    out = []
+    for s in (data.get("states") or [])[:300]:
+        try:
+            cs = (s[1] or "").strip() or "(no id)"
+            out.append({"callsign": cs, "country": s[2], "lon": s[5], "lat": s[6],
+                        "alt_m": s[7], "on_ground": bool(s[8]), "vel_ms": s[9], "track": s[10]})
+        except Exception:
+            continue
+    return out
 
 
 def _syn_is_rail(route_type):
